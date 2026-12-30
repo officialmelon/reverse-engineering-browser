@@ -265,7 +265,8 @@ function Sync-Sources {
         }
         finally { Pop-Location }
 
-        $version = (Get-Content "$chromium\chrome\VERSION" | ForEach-Object { $_.Split('=')[1] }) -join '.'
+        # From the commit: Brave writes its own version into the working file.
+        $version = (git -C $chromium show HEAD:chrome/VERSION | ForEach-Object { $_.Split('=')[1] }) -join '.'
         if ($version -ne (Get-Pin 'chromium.rev')) {
             throw "Chromium $version does not match the pin $(Get-Pin 'chromium.rev')"
         }
@@ -277,7 +278,12 @@ function Sync-Sources {
     Copy-Overlay
     Add-Patches
     # Siso loads this Brave module from the Chromium root.
-    Copy-Item "$brave\build\config\siso\brave_siso_config.star" "$chromium\build\config\siso\" -Force
+    # Brave's hook makes it a hard link, which cannot be copied onto itself.
+    $module = 'build\config\siso\brave_siso_config.star'
+    if (-not (Test-Path "$chromium\$module") -or
+        (Get-FileHash "$brave\$module").Hash -ne (Get-FileHash "$chromium\$module").Hash) {
+        Copy-Item "$brave\$module" "$chromium\$module" -Force
+    }
 }
 
 function Build-Browser {

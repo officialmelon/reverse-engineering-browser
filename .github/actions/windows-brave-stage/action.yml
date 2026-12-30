@@ -93,12 +93,19 @@ runs:
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
         Remove-Item "$env:ARCHIVES\tree.7z"
 
+    # A failure after the download keeps the tree, as a failed build does.
     - name: Sync the pinned sources
+      id: sync
       if: inputs.stage == '1'
       shell: pwsh
       run: |
-        ./scripts/windows/build-brave.ps1 -Root D:\b -Step Sync -MinimumFreeGB 0
-        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        try { ./scripts/windows/build-brave.ps1 -Root D:\b -Step Sync -MinimumFreeGB 0 }
+        catch {
+          "::error::$_"
+          if (-not (Test-Path D:\b\reb-state\sources)) { exit 1 }
+          'finished=failed' >> $env:GITHUB_OUTPUT
+        }
+        exit 0
 
     - name: Fetch the previous stage's tree
       if: inputs.stage != '1'
@@ -117,6 +124,7 @@ runs:
 
     - name: Build until the time limit
       id: build
+      if: steps.sync.outputs.finished != 'failed'
       shell: pwsh
       run: |
         ./scripts/windows/build-brave.ps1 -Root D:\b -Step Build -Deadline $env:BUILD_DEADLINE -MinimumFreeGB 0
@@ -124,7 +132,8 @@ runs:
         Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
         if ($result -eq 124) { 'finished=false' >> $env:GITHUB_OUTPUT; exit 0 }
         if ($result) { 'finished=failed' >> $env:GITHUB_OUTPUT; "::error::The build failed with exit code $result"; exit 0 }
-        ./scripts/windows/build-brave.ps1 -Root D:\b -Step Package -Destination C:\reb-dist\browser
+        try { ./scripts/windows/build-brave.ps1 -Root D:\b -Step Package -Destination C:\reb-dist\browser }
+        catch { 'finished=failed' >> $env:GITHUB_OUTPUT; "::error::Packaging failed: $_"; exit 0 }
         & 'C:\Program Files\7-Zip\7z.exe' a -tzip -mx=5 -bso0 -bsp0 "$env:ARCHIVES\reverse-engineering-browser-windows-x64.zip" C:\reb-dist\browser
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
         'finished=true' >> $env:GITHUB_OUTPUT
@@ -139,14 +148,14 @@ runs:
         if-no-files-found: error
 
     - name: Save the tree
-      if: steps.build.outputs.finished == 'false' || steps.build.outputs.finished == 'failed'
+      if: steps.build.outputs.finished == 'false' || steps.build.outputs.finished == 'failed' || steps.sync.outputs.finished == 'failed'
       shell: pwsh
       run: |
         python scripts/windows/build-brave-stage.py save D:\b "$env:ARCHIVES\tree.7z"
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
     - name: Upload the tree
-      if: steps.build.outputs.finished == 'false' || steps.build.outputs.finished == 'failed'
+      if: steps.build.outputs.finished == 'false' || steps.build.outputs.finished == 'failed' || steps.sync.outputs.finished == 'failed'
       uses: actions/upload-artifact@v7
       with:
         name: brave-tree
@@ -158,6 +167,6 @@ runs:
 
     # Only now, so that the tree above is kept for the run that brings the fix.
     - name: Report a failed build
-      if: steps.build.outputs.finished == 'failed'
+      if: steps.build.outputs.finished == 'failed' || steps.sync.outputs.finished == 'failed'
       shell: pwsh
       run: exit 1
