@@ -57,15 +57,24 @@ fn until() -> Instant {
 }
 
 /// Asks again until the answer is the wanted one.
-fn wait_for(what: &str, mut ask: impl FnMut() -> Result<Value>, wanted: impl Fn(&Value) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+fn wait_for(
+    pid: i32,
+    what: &str,
+    mut ask: impl FnMut() -> Result<Value>,
+    wanted: impl Fn(&Value) -> bool,
+) {
+    // The first start of a browser on a new machine takes the longest.
+    let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         let last = match ask() {
             Ok(value) if wanted(&value) => return,
             Ok(value) => value.to_string(),
             Err(error) => error.to_string(),
         };
-        assert!(Instant::now() < deadline, "{what}: {last}");
+        if Instant::now() >= deadline {
+            print_boxes(pid);
+            panic!("{what}: {last}");
+        }
         sleep(Duration::from_millis(500));
     }
 }
@@ -127,7 +136,7 @@ fn drives_a_real_browser() {
             .unwrap(),
     );
     let pid = browser.0.id() as i32;
-    wait_for("the page", || tabs(pid), |tabs| {
+    wait_for(pid, "the page", || tabs(pid), |tabs| {
         tabs["active_title"] == "Probe Page"
     });
 
@@ -167,27 +176,21 @@ fn drives_a_real_browser() {
     assert!(shot.bytes.starts_with(b"\x89PNG"));
 
     act(json!({"action":"click","name":"Ask"}));
-    let mut asked = 0;
     wait_for(
+        pid,
         "the confirm dialog",
-        || {
-            asked += 1;
-            if asked == 12 {
-                print_boxes(pid);
-            }
-            Ok(json!(dialog(pid)?))
-        },
+        || Ok(json!(dialog(pid)?)),
         |dialog| dialog["kind"] == "confirm",
     );
     answer_dialog(pid, false, None, until()).unwrap();
 
     act(json!({"action":"click","name":"Go to two"}));
     let titled = |title: &'static str| move |tabs: &Value| tabs["active_title"] == title;
-    wait_for("the second page", || tabs(pid), titled("Second"));
+    wait_for(pid, "the second page", || tabs(pid), titled("Second"));
     history(pid, History::Back, until()).unwrap();
-    wait_for("back", || tabs(pid), titled("Probe Page"));
+    wait_for(pid, "back", || tabs(pid), titled("Probe Page"));
     history(pid, History::Forward, until()).unwrap();
-    wait_for("forward", || tabs(pid), titled("Second"));
+    wait_for(pid, "forward", || tabs(pid), titled("Second"));
     history(pid, History::Reload, until()).unwrap();
-    wait_for("reload", || tabs(pid), titled("Second"));
+    wait_for(pid, "reload", || tabs(pid), titled("Second"));
 }

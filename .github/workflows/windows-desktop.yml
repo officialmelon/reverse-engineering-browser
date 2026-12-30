@@ -33,6 +33,26 @@ jobs:
         run: |
           rustup update stable --no-self-update
           rustup default stable
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry
+            D:\t
+          key: windows-desktop-${{ github.run_id }}
+          restore-keys: windows-desktop-
+      - name: Build
+        shell: pwsh
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
+        run: cargo test --release --locked --manifest-path apps/origin-trace-backend/Cargo.toml --lib --no-run
+      # Before the test, so that a failing one leaves the next a fast start.
+      - uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            D:\t
+          key: windows-desktop-${{ github.run_id }}
       - name: Test
         shell: pwsh
         env:
