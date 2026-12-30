@@ -15,8 +15,10 @@ global it would leave its recording for a reason that is not the page's.
 
 It runs the page's recorded code again, so it asks for that confirmation each
 time, and SAFETY.md says when it may be used. The program runs without a network
-and, on macOS, reads and writes only what it needs; on Linux only the network is
-taken away. Where the network cannot be taken away nothing runs.
+and, on macOS and Windows, reads and writes only what it needs (on Windows also
+what Windows grants every AppContainer, see tools/replay_windows.py); on Linux
+only the network is taken away. Where the network cannot be taken away nothing
+runs.
 
 The recipe of --values is checked before anything runs. What the replay found at its
 places is in values.jsonl (docs/product/replay-tool-v1.md, "Values"), and a line for
@@ -41,7 +43,6 @@ when the program failed or was stopped. Of several streams it is the worst one's
 """
 import argparse
 import contextlib
-import fcntl
 import gzip
 import hashlib
 import json
@@ -53,6 +54,18 @@ import struct
 import subprocess
 import sys
 import time
+
+WINDOWS = os.name == "nt"
+if WINDOWS:
+    # A Python started with -I does not look beside this file by itself.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import replay_windows
+else:
+    import fcntl
+
+# What no platform may open through a link, and what Windows needs to keep bytes.
+NO_FOLLOW = getattr(os, "O_NOFOLLOW", 0)
+BINARY = getattr(os, "O_BINARY", 0)
 
 FOLDER = "recording-replays"
 LOCK = "recorder.lock"
@@ -106,6 +119,11 @@ def private_folder(path, what):
         found = os.lstat(path)
     except FileNotFoundError:
         raise Refused(f"{path} does not exist, so there is no {what}") from None
+    if WINDOWS:
+        # Who may open it is in its permissions, which the recorder sets.
+        if not stat.S_ISDIR(found.st_mode) or replay_windows.is_link(found):
+            raise Refused(f"{path} is not a folder of its own")
+        return
     if not stat.S_ISDIR(found.st_mode) or found.st_uid != os.geteuid() or found.st_mode & 0o077:
         raise Refused(f"{path} is not a private folder of this user")
 
@@ -115,6 +133,21 @@ def held(recording):
     """Keeps a clear from removing the recording while it is read.
 
     A recorder that still runs holds the same lock for itself."""
+    if WINDOWS:
+        lock = replay_windows.locked_shared(recording / LOCK)
+        try:
+            lock.__enter__()
+        except FileNotFoundError:
+            raise Refused(f"{recording} has no {LOCK}, so no recorder made it") from None
+        except BlockingIOError:
+            raise Refused("the recording is still being written or is being cleared; end the session first") from None
+        except OSError as error:
+            raise Refused(f"{recording / LOCK}: {error.strerror}") from None
+        try:
+            yield
+        finally:
+            lock.__exit__(None, None, None)
+        return
     try:
         descriptor = os.open(recording / LOCK, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except FileNotFoundError:
@@ -167,6 +200,12 @@ def darwin_profile(program, recording, out):
 
 def isolated(command, recording, out):
     """The command, cut off from what it does not need, and what that covers."""
+    if WINDOWS:
+        try:
+            replay_windows.available(recording, out)
+        except replay_windows.Unavailable as why:
+            raise Refused(f"this machine cannot isolate the program: {why}") from None
+        return (replay_windows.Isolation(command, PROGRAM_DATA, recording, out), replay_windows.DESCRIPTION)
     if sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").exists():
         profile = darwin_profile(Path(command[0]), recording, out)
         return (["/usr/bin/sandbox-exec", "-p", profile, *command],
@@ -245,13 +284,12 @@ class Values:
         if all(place.follows for place in self.places):
             return None
         written, size, looked, cut = -1, 0, 0, None  # the first line is no state
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
         try:
-            source = os.open("states.bin", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+            source = open_in(folder, "states.bin", os.O_RDONLY)
             with open(source, "rb") as file:
                 if not stat.S_ISREG(os.fstat(source).st_mode):
                     raise OSError("states.bin is no regular file")
-                with open(os.open("values.jsonl", flags, 0o600, dir_fd=folder), "wb") as out:
+                with open(open_in(folder, "values.jsonl", os.O_WRONLY | os.O_CREAT | os.O_EXCL), "wb") as out:
                     try:
                         states = self.vm_states.States(self.replay_values.opened(file))
                         for line in self.replay_values.Lines(self.places, states, report):
@@ -259,8 +297,7 @@ class Values:
                             size += len(data)
                             if size - looked >= LOOK_AT_DISK:
                                 looked = size
-                                disk = os.fstatvfs(out.fileno())
-                                if disk.f_bavail * disk.f_frsize < RESERVE:
+                                if free_bytes(folder, out) < RESERVE:
                                     cut = f"less than {RESERVE // MIB} MiB of disk was free"
                             if size > MOST_VALUES:
                                 cut = f"it would be larger than {MOST_VALUES // MIB} MiB"
@@ -332,9 +369,47 @@ def new_folder(replays):
             number += 1
 
 
+def open_in(folder, name, flags):
+    """A file of |folder|, which is a path or the descriptor `held` gave of one.
+    Never through a link, and without waiting for a FIFO."""
+    flags |= NO_FOLLOW | BINARY | getattr(os, "O_NONBLOCK", 0)
+    if not WINDOWS:
+        return os.open(name, flags, 0o600, dir_fd=folder)
+    path = Path(folder) / name
+    # There is no O_NOFOLLOW. The program has ended, so a name does not change.
+    if os.path.lexists(path) and (flags & os.O_CREAT or replay_windows.is_link(os.lstat(path))):
+        raise OSError(f"{name} is in the way")
+    return os.open(path, flags, 0o600)
+
+
+def free_bytes(folder, file):
+    if WINDOWS:
+        return shutil.disk_usage(folder).free
+    disk = os.fstatvfs(file.fileno())
+    return disk.f_bavail * disk.f_frsize
+
+
+@contextlib.contextmanager
+def held_open(folder):
+    """What `open_in` takes for |folder|, which stays that folder while held."""
+    if WINDOWS:
+        with replay_windows.held_folder(folder) as held_path:
+            yield held_path
+        return
+    descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
 def write_new(path, data, folder=None):
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-    with open(os.open(path, flags, 0o600, dir_fd=folder), "wb") as file:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if folder is None:
+        descriptor = os.open(path, flags | NO_FOLLOW | BINARY, 0o600)
+    else:
+        descriptor = open_in(folder, path, flags)
+    with open(descriptor, "wb") as file:
         file.write(data)
 
 
@@ -343,7 +418,7 @@ def write_new(path, data, folder=None):
 # where a file is expected. Nothing is followed or waited for.
 def left_behind(folder, name):
     """A regular file of the run's folder, given as its descriptor."""
-    descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    descriptor = open_in(folder, name, os.O_RDONLY)
     with open(descriptor, "rb") as file:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
             raise OSError(f"{name} is no regular file")
@@ -397,6 +472,12 @@ def printable(text):
     return "".join(letter if letter == "\n" or letter.isprintable() else " " for letter in text)
 
 
+def a_folder(path):
+    """A folder, and on Windows no junction."""
+    found = os.lstat(path)
+    return stat.S_ISDIR(found.st_mode) and not (WINDOWS and replay_windows.is_link(found))
+
+
 def only_files(folder):
     """Whether the replayed recording is made of its own files alone. The backend
     reads them, so a link to a file the sandbox keeps from the program must not be
@@ -405,14 +486,14 @@ def only_files(folder):
     if not os.path.lexists(recording):
         return True  # A replay that was refused at once wrote none.
     try:
-        if not stat.S_ISDIR(os.lstat(recording).st_mode):
+        if not a_folder(recording):
             return False
         for parent, folders, files in os.walk(recording, onerror=raise_it):
-            if any(not stat.S_ISDIR(os.lstat(os.path.join(parent, name)).st_mode) for name in folders):
+            if any(not a_folder(os.path.join(parent, name)) for name in folders):
                 return False
             for name in files:
                 found = os.lstat(os.path.join(parent, name))
-                if not stat.S_ISREG(found.st_mode) or found.st_nlink != 1:
+                if not stat.S_ISREG(found.st_mode) or found.st_nlink != 1 or WINDOWS and replay_windows.is_link(found):
                     return False
     except OSError:
         return False
@@ -427,24 +508,34 @@ def watched(run, log, folder, seconds, owner=None):
     """Runs the program to its end: (its exit code, why it was stopped)."""
     # The page's own code is what runs, so it gets nothing of this process: no
     # variable, no input, no open file.
+    if WINDOWS:
+        with run.start(log, folder) as program:
+            return waited(program, folder, seconds, owner)
     program = subprocess.Popen(run, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                env={"PATH": "/usr/bin:/bin"}, cwd=folder)
-    until = time.monotonic() + seconds
     try:
-        while True:
-            try:
-                return program.wait(LOOK_EVERY), None
-            except subprocess.TimeoutExpired:
-                if owner is not None and os.getppid() != owner:
-                    return None, "stopped when the program that asked for it was gone"
-                if time.monotonic() > until:
-                    return None, f"stopped after {seconds} seconds"
-                if shutil.disk_usage(folder).free < RESERVE:
-                    return None, f"stopped when less than {RESERVE // MIB} MiB of disk was free"
+        return waited(program, folder, seconds, owner)
     finally:
         if program.poll() is None:
             program.kill()
             program.wait()
+
+
+def waited(program, folder, seconds, owner):
+    # Windows keeps the number of a parent that is gone, so it is watched itself.
+    asked = replay_windows.Owner(owner) if WINDOWS and owner is not None else None
+    until = time.monotonic() + seconds
+    while True:
+        try:
+            return program.wait(LOOK_EVERY), None
+        except subprocess.TimeoutExpired:
+            gone = asked.gone() if asked else owner is not None and os.getppid() != owner
+            if gone:
+                return None, "stopped when the program that asked for it was gone"
+            if time.monotonic() > until:
+                return None, f"stopped after {seconds} seconds"
+            if shutil.disk_usage(folder).free < RESERVE:
+                return None, f"stopped when less than {RESERVE // MIB} MiB of disk was free"
 
 
 def stored_words(recording):
@@ -565,8 +656,7 @@ class Run:
         began = time.time()
         # The folder is held from before the program runs, so that what is read
         # and written afterwards stays in it whatever the program does to its name.
-        held_folder = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
+        with held_open(folder) as held_folder:
             with open(folder / "program.log", "x+b") as log:
                 code, problem = watched(run, log, folder, self.options.seconds, self.options.owner_pid)
                 said = printable(tail(log, MOST_LOG))
@@ -616,8 +706,6 @@ class Run:
                 # Of values.jsonl: its states, and why it does not hold them all.
                 "values": made,
             }, indent=1) + "\n").encode(), held_folder)
-        finally:
-            os.close(held_folder)
         if verdict is None:
             code, said = CANNOT_START if code == CANNOT_START else FAILED, f"The replay failed: {problem}"
         if self.values is not None:
@@ -684,6 +772,11 @@ def main(arguments=None):
     parser.add_argument("--discard-failed", action="store_true")
     options = parser.parse_args(arguments)
     os.umask(0o077)
+    if WINDOWS:
+        # Page text reaches these, and the code page of a console or pipe cannot say all of it.
+        for stream in (sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8", errors="replace")
     try:
         if not options.confirm_offline_execution:
             raise Refused("a replay runs the page's recorded code again on this machine. Pass "

@@ -281,7 +281,8 @@ function Build-Browser {
     # The integration's own targets and V8 first: a compile error in them
     # shows early instead of near the end of the whole build.
     $component = 'brave/components/reverse_engineering_browser'
-    $first = "--target=${component}:browser,${component}:renderer,${component}:renderer_sink,v8"
+    # The offline replay program is not part of the browser, so it is named too.
+    $first = "--target=${component}:browser,${component}:renderer,${component}:renderer_sink,v8,v8:reb-replay"
     Push-Location $brave
     try {
         foreach ($target in @($first, '')) {
@@ -308,6 +309,12 @@ function Copy-Browser {
         Copy-Item -Destination $Destination -Force
     foreach ($folder in 'locales', 'resources', 'MEIPreload', 'PrivacySandboxAttestationsPreloaded', 'hyphen-data') {
         if (Test-Path "$output\$folder") { Copy-Item -Recurse -Force "$output\$folder" $Destination }
+    }
+
+    # Where the backend looks for it: in reb-replay beside the browser.
+    New-Item -ItemType Directory -Force "$Destination\reb-replay" | Out-Null
+    foreach ($name in 'reb-replay.exe', 'icudtl.dat', 'snapshot_blob.bin') {
+        Copy-Item "$output\$name" "$Destination\reb-replay" -Force
     }
 
     # The copy, not the build folder, must start and render a page.

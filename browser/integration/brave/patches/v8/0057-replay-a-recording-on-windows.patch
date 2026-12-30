@@ -1,0 +1,509 @@
+diff --git a/BUILD.gn b/BUILD.gn
+index bcc6eaa..378e774 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -8981,7 +8981,7 @@ if (is_component_build) {
+ # Runs the page code of a recording again, offline (src/reb-replay/main.cc). It
+ # uses V8's inside, which a component build does not export, and it is a program
+ # of its own: the browser contains none of it.
+-if (!is_component_build && is_posix) {
++if (!is_component_build && (is_posix || is_win)) {
+   v8_source_set("reb_replay") {
+     testonly = true
+ 
+@@ -9040,6 +9040,13 @@ if (!is_component_build && is_posix) {
+     if (v8_enable_i18n_support) {
+       deps = [ "//third_party/icu" ]
+     }
++    if (is_win) {
++      sources += [
++        "src/reb-replay/host-win.cc",
++        "src/reb-replay/host-win.h",
++      ]
++      libs = [ "shell32.lib" ]
++    }
+   }
+ 
+   v8_executable("reb-replay") {
+diff --git a/src/reb-replay/host-win.cc b/src/reb-replay/host-win.cc
+new file mode 100644
+index 0000000..c38bf3d
+--- /dev/null
++++ b/src/reb-replay/host-win.cc
+@@ -0,0 +1,147 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include "src/reb-replay/host-win.h"
++
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
++
++#include <shellapi.h>
++
++#include <algorithm>
++
++namespace v8::internal::reb_replay::host {
++
++namespace {
++
++std::wstring Wide(const std::string& text) {
++  const int length = MultiByteToWideChar(
++      CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
++  std::wstring wide(static_cast<size_t>(length), L'\0');
++  MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
++                      wide.data(), length);
++  return wide;
++}
++
++std::string Narrow(const wchar_t* text) {
++  const int length =
++      WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
++  if (length <= 1) return std::string();
++  std::string narrow(static_cast<size_t>(length), '\0');
++  WideCharToMultiByte(CP_UTF8, 0, text, -1, narrow.data(), length, nullptr,
++                      nullptr);
++  narrow.pop_back();  // the terminator
++  return narrow;
++}
++
++bool Fail(std::string* error, const std::string& path, DWORD reason) {
++  *error = path + ": Windows error " + std::to_string(reason);
++  return false;
++}
++
++bool (*g_take)(uintptr_t) = nullptr;
++
++LONG CALLBACK OnException(EXCEPTION_POINTERS* exception) {
++  const EXCEPTION_RECORD* record = exception->ExceptionRecord;
++  // The first parameter of an access violation is 1 for a write.
++  if (record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
++      record->NumberParameters >= 2 && record->ExceptionInformation[0] == 1 &&
++      g_take(static_cast<uintptr_t>(record->ExceptionInformation[1]))) {
++    return EXCEPTION_CONTINUE_EXECUTION;
++  }
++  return EXCEPTION_CONTINUE_SEARCH;
++}
++
++}  // namespace
++
++std::FILE* Open(const std::string& path, const char* mode) {
++  return _wfopen(Wide(path).c_str(), Wide(mode).c_str());
++}
++
++bool WriteNewFile(const std::string& path, const std::string& bytes,
++                  std::string* error) {
++  const HANDLE file = CreateFileW(
++      Wide(path).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
++      FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
++  if (file == INVALID_HANDLE_VALUE) return Fail(error, path, GetLastError());
++  size_t at = 0;
++  while (at < bytes.size()) {
++    const DWORD most =
++        static_cast<DWORD>(std::min<size_t>(bytes.size() - at, 1u << 30));
++    DWORD written = 0;
++    if (!WriteFile(file, bytes.data() + at, most, &written, nullptr) ||
++        written == 0) {
++      const DWORD reason = GetLastError();
++      CloseHandle(file);
++      return Fail(error, path, reason);
++    }
++    at += written;
++  }
++  if (!CloseHandle(file)) return Fail(error, path, GetLastError());
++  return true;
++}
++
++bool MakeFolder(const std::string& path, std::string* error) {
++  const std::wstring wide = Wide(path);
++  if (CreateDirectoryW(wide.c_str(), nullptr)) return true;
++  const DWORD reason = GetLastError();
++  const DWORD found = GetFileAttributesW(wide.c_str());
++  if (reason == ERROR_ALREADY_EXISTS && found != INVALID_FILE_ATTRIBUTES &&
++      (found & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
++      (found & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
++    return true;
++  }
++  return Fail(error, path, reason);
++}
++
++bool ListFolder(const std::string& folder, std::vector<std::string>* names,
++                std::string* error) {
++  WIN32_FIND_DATAW found;
++  const HANDLE search = FindFirstFileW(Wide(folder + "\\*").c_str(), &found);
++  if (search == INVALID_HANDLE_VALUE) {
++    return Fail(error, folder, GetLastError());
++  }
++  do {
++    names->push_back(Narrow(found.cFileName));
++  } while (FindNextFileW(search, &found));
++  const DWORD reason = GetLastError();
++  FindClose(search);
++  if (reason != ERROR_NO_MORE_FILES) return Fail(error, folder, reason);
++  return true;
++}
++
++size_t PageSize() {
++  SYSTEM_INFO info;
++  GetSystemInfo(&info);
++  return info.dwPageSize;
++}
++
++bool Protect(void* from, size_t size, bool writable) {
++  DWORD before = 0;
++  return VirtualProtect(from, size, writable ? PAGE_READWRITE : PAGE_READONLY,
++                        &before) != 0;
++}
++
++bool HandleWriteFaults(bool (*take)(uintptr_t address)) {
++  g_take = take;
++  return AddVectoredExceptionHandler(1, OnException) != nullptr;
++}
++
++std::vector<std::string> CommandLine() {
++  std::vector<std::string> arguments;
++  int count = 0;
++  wchar_t** wide = CommandLineToArgvW(GetCommandLineW(), &count);
++  if (wide == nullptr) return arguments;
++  for (int at = 0; at < count; ++at) arguments.push_back(Narrow(wide[at]));
++  LocalFree(wide);
++  return arguments;
++}
++
++}  // namespace v8::internal::reb_replay::host
+diff --git a/src/reb-replay/host-win.h b/src/reb-replay/host-win.h
+new file mode 100644
+index 0000000..cebbe58
+--- /dev/null
++++ b/src/reb-replay/host-win.h
+@@ -0,0 +1,40 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#ifndef V8_REB_REPLAY_HOST_WIN_H_
++#define V8_REB_REPLAY_HOST_WIN_H_
++
++// What reb-replay asks of Windows, kept here so that <windows.h> and its macros
++// stay out of the files that include V8's. Every path and argument is UTF-8.
++
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <string>
++#include <vector>
++
++namespace v8::internal::reb_replay::host {
++
++// fopen(), for names outside the ANSI code page too.
++std::FILE* Open(const std::string& path, const char* mode);
++// Makes a file that must not exist yet. A link in its place is not followed.
++bool WriteNewFile(const std::string& path, const std::string& bytes,
++                  std::string* error);
++// Makes the folder, or accepts one that is a folder and not a link.
++bool MakeFolder(const std::string& path, std::string* error);
++bool ListFolder(const std::string& folder, std::vector<std::string>* names,
++                std::string* error);
++
++size_t PageSize();
++bool Protect(void* from, size_t size, bool writable);
++// Calls |take| for each write to a page that may not be written, before any
++// other handler. The write is made again when it answers true.
++bool HandleWriteFaults(bool (*take)(uintptr_t address));
++
++std::vector<std::string> CommandLine();
++
++}  // namespace v8::internal::reb_replay::host
++
++#endif  // V8_REB_REPLAY_HOST_WIN_H_
+diff --git a/src/reb-replay/main.cc b/src/reb-replay/main.cc
+index 94093cd..1f936ad 100644
+--- a/src/reb-replay/main.cc
++++ b/src/reb-replay/main.cc
+@@ -16,7 +16,13 @@
+ // It opens no socket and starts no process. It reads the files it is given and
+ // writes new ones into --out alone.
+ 
++#include "include/v8config.h"
++
++#if V8_OS_WIN
++#include "src/reb-replay/host-win.h"
++#else
+ #include <unistd.h>
++#endif
+ 
+ #include <algorithm>
+ #include <cstdio>
+@@ -585,7 +591,17 @@ class Main final : public base::Thread {
+ };
+ 
+ int RunMain(int argc, char** argv) {
++#if V8_OS_WIN
++  // |argv| is in the ANSI code page. V8 finds its own files through argv[0];
++  // everything a person names is read as UTF-8.
++  std::vector<std::string> given = host::CommandLine();
++  std::vector<char*> pointers;
++  for (std::string& argument : given) pointers.push_back(argument.data());
++  const Arguments arguments =
++      ParseArguments(static_cast<int>(pointers.size()), pointers.data());
++#else
+   const Arguments arguments = ParseArguments(argc, argv);
++#endif
+   if (arguments.describe.empty()) {
+     v8::V8::SetFlagsFromString(kRecordingFlag);
+   }
+diff --git a/src/reb-replay/memory-watch.cc b/src/reb-replay/memory-watch.cc
+index fe9098f..ffc4302 100644
+--- a/src/reb-replay/memory-watch.cc
++++ b/src/reb-replay/memory-watch.cc
+@@ -5,9 +5,15 @@
+ 
+ #include "src/reb-replay/memory-watch.h"
+ 
++#include "include/v8config.h"
++
++#if V8_OS_WIN
++#include "src/reb-replay/host-win.h"
++#else
+ #include <signal.h>
+ #include <sys/mman.h>
+ #include <unistd.h>
++#endif
+ 
+ #include <algorithm>
+ #include <cstring>
+@@ -23,7 +29,9 @@ namespace {
+ // A machine has one memory, or a few, and several machines can share one.
+ constexpr size_t kMostWatches = 16;
+ MemoryWatch* g_watches[kMostWatches] = {};
++#if !V8_OS_WIN
+ struct sigaction g_before_bus, g_before_segv;
++#endif
+ bool g_handling = false;
+ 
+ // How often a page must change in a row to stay writable, and how often in a
+@@ -37,15 +45,25 @@ constexpr size_t kNear = 4;
+ 
+ // Runs in the page's code, on the thread that wrote: it touches what is already
+ // there and allocates nothing.
+-void OnFault(int signal, siginfo_t* info, void* context) {
+-  const uintptr_t address = reinterpret_cast<uintptr_t>(info->si_addr);
++bool TakeFaults(uintptr_t address) {
+   // Every watch of the memory has to hear of the write: the page does not fault
+   // again for the others.
+   bool taken = false;
+   for (MemoryWatch* watch : g_watches) {
+     if (watch != nullptr && watch->TakeFault(address)) taken = true;
+   }
+-  if (taken) return;
++  return taken;
++}
++
++#if V8_OS_WIN
++void Handle() {
++  if (g_handling) return;
++  g_handling = true;
++  CHECK(host::HandleWriteFaults(TakeFaults));
++}
++#else
++void OnFault(int signal, siginfo_t* info, void* context) {
++  if (TakeFaults(reinterpret_cast<uintptr_t>(info->si_addr))) return;
+   const struct sigaction& before =
+       signal == SIGBUS ? g_before_bus : g_before_segv;
+   if ((before.sa_flags & SA_SIGINFO) != 0 && before.sa_sigaction != nullptr) {
+@@ -66,6 +84,24 @@ void Handle() {
+   CHECK_EQ(0, sigaction(SIGBUS, &action, &g_before_bus));
+   CHECK_EQ(0, sigaction(SIGSEGV, &action, &g_before_segv));
+ }
++#endif
++
++size_t PageBytes() {
++#if V8_OS_WIN
++  return host::PageSize();
++#else
++  return static_cast<size_t>(sysconf(_SC_PAGESIZE));
++#endif
++}
++
++bool SetWritable(uint8_t* from, size_t size, bool writable) {
++#if V8_OS_WIN
++  return host::Protect(from, size, writable);
++#else
++  return mprotect(from, size, writable ? PROT_READ | PROT_WRITE : PROT_READ) ==
++         0;
++#endif
++}
+ 
+ bool IsZero(const uint8_t* bytes, size_t count) {
+   // Every byte is the one after it, and the first is zero.
+@@ -75,8 +111,7 @@ bool IsZero(const uint8_t* bytes, size_t count) {
+ 
+ }  // namespace
+ 
+-MemoryWatch::MemoryWatch()
+-    : page_bytes_(static_cast<size_t>(sysconf(_SC_PAGESIZE))) {
++MemoryWatch::MemoryWatch() : page_bytes_(PageBytes()) {
+   for (MemoryWatch*& watch : g_watches) {
+     if (watch != nullptr) continue;
+     watch = this;
+@@ -119,8 +154,7 @@ void MemoryWatch::OpenIn(uintptr_t from, uintptr_t end) {
+ }
+ 
+ bool MemoryWatch::Protect(size_t page, bool writable) {
+-  return mprotect(base_ + page * page_bytes_, page_bytes_,
+-                  writable ? PROT_READ | PROT_WRITE : PROT_READ) == 0;
++  return SetWritable(base_ + page * page_bytes_, page_bytes_, writable);
+ }
+ 
+ void MemoryWatch::Release() {
+@@ -130,7 +164,7 @@ void MemoryWatch::Release() {
+   size_ = 0;
+   // The pages of a memory that is gone may belong to somebody else by now.
+   if (base != nullptr && size != 0 && !store_.expired()) {
+-    mprotect(base, size, PROT_READ | PROT_WRITE);
++    SetWritable(base, size, true);
+     // Whoever else watches it hears of no write now, so it compares every page
+     // at its next call.
+     const uintptr_t from = reinterpret_cast<uintptr_t>(base);
+@@ -156,7 +190,7 @@ void MemoryWatch::Watch(uint8_t* base, size_t size) {
+       reinterpret_cast<uintptr_t>(base) % page_bytes_ == 0 &&
+       size % page_bytes_ == 0;
+   if (!guarded_ || !whole_pages || size == 0 ||
+-      mprotect(base, size, PROT_READ) != 0) {
++      !SetWritable(base, size, false)) {
+     // Every page is compared each time then: slower, and the same answer.
+     guarded_ = false;
+     for (size_t page = 0; page < pages_.size(); ++page) Open(page);
+diff --git a/src/reb-replay/recording.cc b/src/reb-replay/recording.cc
+index d413e7e..3870193 100644
+--- a/src/reb-replay/recording.cc
++++ b/src/reb-replay/recording.cc
+@@ -5,11 +5,18 @@
+ 
+ #include "src/reb-replay/recording.h"
+ 
+-#include <dirent.h>
+ #include <errno.h>
++
++#include "include/v8config.h"
++
++#if V8_OS_WIN
++#include "src/reb-replay/host-win.h"
++#else
++#include <dirent.h>
+ #include <fcntl.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
++#endif
+ 
+ #include <algorithm>
+ #include <bit>
+@@ -37,12 +44,18 @@ bool Fail(std::string* error, const std::string& what) {
+ // The names in |folder| that are a decimal number before |suffix|, in order.
+ bool Numbered(const std::string& folder, const std::string& suffix,
+               std::vector<uint64_t>* numbers, std::string* error) {
++#if V8_OS_WIN
++  std::vector<std::string> names;
++  if (!host::ListFolder(folder, &names, error)) return false;
++  for (const std::string& name : names) {
++#else
+   DIR* directory = opendir(folder.c_str());
+   if (directory == nullptr) {
+     return Fail(error, folder + ": " + std::strerror(errno));
+   }
+   while (const dirent* entry = readdir(directory)) {
+     const std::string name = entry->d_name;
++#endif
+     if (name.size() <= suffix.size() || name.size() > suffix.size() + 18 ||
+         name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) {
+       continue;
+@@ -55,7 +68,9 @@ bool Numbered(const std::string& folder, const std::string& suffix,
+     }
+     if (digits) numbers->push_back(number);
+   }
++#if !V8_OS_WIN
+   closedir(directory);
++#endif
+   std::sort(numbers->begin(), numbers->end());
+   return true;
+ }
+@@ -82,7 +97,11 @@ std::string Sha256(const void* bytes, size_t size) {
+ 
+ bool ReadFileInto(const std::string& path, std::string* bytes,
+                   std::string* error) {
++#if V8_OS_WIN
++  FILE* file = host::Open(path, "rb");
++#else
+   FILE* file = std::fopen(path.c_str(), "rb");
++#endif
+   if (file == nullptr) return Fail(error, path + ": " + std::strerror(errno));
+   bytes->clear();
+   std::vector<char> buffer(1 << 20);
+@@ -98,6 +117,9 @@ bool ReadFileInto(const std::string& path, std::string* bytes,
+ 
+ bool WriteNewFile(const std::string& path, const std::string& bytes,
+                   std::string* error) {
++#if V8_OS_WIN
++  return host::WriteNewFile(path, bytes, error);
++#else
+   const int descriptor =
+       open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+   if (descriptor < 0) return Fail(error, path + ": " + std::strerror(errno));
+@@ -117,9 +139,13 @@ bool WriteNewFile(const std::string& path, const std::string& bytes,
+     return Fail(error, path + ": " + std::strerror(errno));
+   }
+   return true;
++#endif
+ }
+ 
+ bool MakeFolder(const std::string& path, std::string* error) {
++#if V8_OS_WIN
++  return host::MakeFolder(path, error);
++#else
+   if (mkdir(path.c_str(), 0700) == 0) return true;
+   const int reason = errno;
+   struct stat status;
+@@ -128,6 +154,7 @@ bool MakeFolder(const std::string& path, std::string* error) {
+     return true;
+   }
+   return Fail(error, path + ": " + std::strerror(reason));
++#endif
+ }
+ 
+ bool LoadRecording(const std::string& folder, uint64_t stream,
+diff --git a/src/reb-replay/state-file.cc b/src/reb-replay/state-file.cc
+index 38c507a..14ae803 100644
+--- a/src/reb-replay/state-file.cc
++++ b/src/reb-replay/state-file.cc
+@@ -5,6 +5,11 @@
+ 
+ #include "src/reb-replay/state-file.h"
+ 
++#include "include/v8config.h"
++#if V8_OS_WIN
++#include "src/reb-replay/host-win.h"
++#endif
++
+ #include <algorithm>
+ #include <cmath>
+ #include <cstring>
+@@ -56,7 +61,11 @@ StateFile::~StateFile() {
+ }
+ 
+ bool StateFile::Open(const std::string& path, std::string* error) {
++#if V8_OS_WIN
++  file_ = host::Open(path, "wbx");
++#else
+   file_ = std::fopen(path.c_str(), "wbx");
++#endif
+   if (file_ == nullptr) {
+     *error = path + ": could not be made";
+     return false;
