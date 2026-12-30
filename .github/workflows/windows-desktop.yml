@@ -1,0 +1,42 @@
+name: Windows x64 browser control
+
+on:
+  push:
+    branches: [main, windows-x64-port]
+    paths:
+      - "apps/origin-trace-backend/**"
+      - ".github/workflows/windows-desktop.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TARGET_DIR: D:\t
+
+jobs:
+  # The only place where a test may open a browser and use the mouse.
+  desktop:
+    name: Drive a real browser window
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 60
+    steps:
+      - name: Keep the line endings of the repository
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - name: Use the current Rust
+        shell: pwsh
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+      - name: Test
+        shell: pwsh
+        env:
+          REB_DESKTOP_TESTS: "1"
+          # Only this one test runs, so building fast matters more.
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
+        run: cargo test --release --locked --manifest-path apps/origin-trace-backend/Cargo.toml --lib -- --ignored --exact native_input::mac::desktop_tests::drives_a_real_browser --nocapture

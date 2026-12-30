@@ -372,6 +372,8 @@ enum Part {
     BoxRoot,
     /// The scroll area a script dialog's message is in.
     Scroll,
+    /// The title a box repeats in itself.
+    Heading,
     /// The system's file dialog.
     Sheet(usize),
 }
@@ -651,9 +653,17 @@ fn box_parts(owner: &Ax, root: &El) -> Vec<Ax> {
         }
     }
     buttons.reverse();
+    // The title comes first. How deep it lies differs between browsers and
+    // their versions, so its text tells it from the message.
+    let title = root.name();
+    let heading = texts
+        .iter()
+        .position(|node| !title.is_empty() && node.name() == title)
+        .map(|at| texts.remove(at));
     scrolls
         .into_iter()
         .map(|node| owner.of(node, Part::Scroll))
+        .chain(heading.map(|node| owner.of(node, Part::Heading)))
         .chain(
             texts
                 .into_iter()
@@ -676,6 +686,7 @@ impl Node for Ax {
                 Part::Top(_) | Part::Box => "AXWindow",
                 Part::BoxRoot => "AXGroup",
                 Part::Scroll => "AXScrollArea",
+                Part::Heading => "AXHeading",
                 Part::Sheet(_) => "AXSheet",
                 Part::Plain => {
                     let kind = element.kind()?;
@@ -768,7 +779,7 @@ impl Node for Ax {
                 "AXApplicationAlertDialog"
             }
             Part::BoxRoot => "AXApplicationDialog",
-            Part::Scroll | Part::Sheet(_) => return None,
+            Part::Scroll | Part::Heading | Part::Sheet(_) => return None,
             Part::Plain => {
                 let kind = element.kind()?;
                 if kind == UIA_TabItemControlTypeId {
@@ -957,7 +968,7 @@ impl Node for Ax {
                 Part::Box if asks_to_leave(&element.name()) => box_parts(self, element),
                 Part::Box => vec![self.of(element.clone(), Part::BoxRoot)],
                 Part::BoxRoot => box_parts(self, element),
-                Part::Scroll | Part::Sheet(_) => Vec::new(),
+                Part::Scroll | Part::Heading | Part::Sheet(_) => Vec::new(),
                 Part::Plain => element
                     .children()
                     .into_iter()

@@ -70,6 +70,37 @@ fn wait_for(what: &str, mut ask: impl FnMut() -> Result<Value>, wanted: impl Fn(
     }
 }
 
+/// What the browser shows outside its pages, for a failure on a machine nobody
+/// can look at.
+fn print_boxes(pid: i32) {
+    fn walk(node: &El, depth: usize) {
+        eprintln!(
+            "{:indent$}{:?} class={:?} role={:?} id={:?} name={:?}",
+            "",
+            node.kind().map(|kind| kind.0),
+            node.class(),
+            node.aria_role(),
+            node.id(),
+            node.name(),
+            indent = depth * 2
+        );
+        if depth < 14 && node.kind() != Some(UIA_DocumentControlTypeId) {
+            for child in node.children() {
+                walk(&child, depth + 1);
+            }
+        }
+    }
+    for window in browser_windows(pid) {
+        if let Some(element) = element_of(window) {
+            walk(&element, 0);
+        }
+    }
+    if let Ok((_, window)) = browser(pid) {
+        let hosts = find_page(window, None).map(|page| crate::browser_page::page_hosts(page, None));
+        eprintln!("hosts of the page: {hosts:?}");
+    }
+}
+
 #[test]
 #[ignore = "opens a browser and moves the pointer; needs REB_DESKTOP_TESTS=1"]
 fn drives_a_real_browser() {
@@ -136,9 +167,16 @@ fn drives_a_real_browser() {
     assert!(shot.bytes.starts_with(b"\x89PNG"));
 
     act(json!({"action":"click","name":"Ask"}));
+    let mut asked = 0;
     wait_for(
         "the confirm dialog",
-        || Ok(json!(dialog(pid)?)),
+        || {
+            asked += 1;
+            if asked == 12 {
+                print_boxes(pid);
+            }
+            Ok(json!(dialog(pid)?))
+        },
         |dialog| dialog["kind"] == "confirm",
     );
     answer_dialog(pid, false, None, until()).unwrap();
