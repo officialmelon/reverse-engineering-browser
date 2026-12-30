@@ -5,3 +5,5 @@ apps/origin-trace-backend/vendor/** -whitespace
 tools/fixtures/first-recording/news.events -whitespace
 # Recorded bytes: HTTP headers keep their CR, and a digest names each file.
 tools/fixtures/native-websocket/** -text -whitespace
+# cmd.exe needs Windows line endings.
+*.cmd text eol=crlf

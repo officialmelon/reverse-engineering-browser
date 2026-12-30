@@ -429,6 +429,10 @@ The shared skill is
 [`.agents/skills/reb-api-workflow/SKILL.md`](../../.agents/skills/reb-api-workflow/SKILL.md).
 Claude Code discovers the same directory through the checked-in
 [`.claude/skills/reb-api-workflow`](../../.claude/skills/reb-api-workflow) symlink.
+[`reb-reverse-target`](../../.agents/skills/reb-reverse-target/SKILL.md) is linked
+the same way. It gives the order of work for a Wasm module, an obfuscated script or
+a virtual machine, and [practice targets](../../apps/practice-targets/README.md)
+has one of each to try it on.
 There is one instruction source and no skill-load shell execution or hooks.
 
 Start the already-installed agent in this repository. Ask Codex to use
