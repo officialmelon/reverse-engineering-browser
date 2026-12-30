@@ -47,6 +47,9 @@ $chromium = "$Root\src"
 $brave = "$chromium\brave"
 $output = "$chromium\out\Static"
 $state = "$Root\reb-state"
+# Brave asks for any pnpm from this one up, and Corepack then takes the newest,
+# prereleases included, which can refuse Brave's settings.
+$pnpmVersion = '11.11.0'
 $stacks = @(
     @{ Name = 'brave'; Source = "$integration\patches"; Checkout = $brave },
     @{ Name = 'chromium'; Source = "$integration\patches\chromium"; Checkout = $chromium },
@@ -83,6 +86,15 @@ function Set-BuildEnvironment {
     if (-not $env:vs2026_install) { $env:vs2026_install = Find-VisualStudio }
     $env:COREPACK_ENABLE_DOWNLOAD_PROMPT = '0'
     $env:PYTHONUTF8 = '1'
+    # Brave's scripts call pnpm by name and must get the same version.
+    if (Get-Command corepack -ErrorAction SilentlyContinue) {
+        $shims = "$state\bin"
+        if ($Step -ne 'Check') {
+            New-Item -ItemType Directory -Force $shims | Out-Null
+            Set-Content -Encoding ascii "$shims\pnpm.cmd" "@corepack pnpm@$pnpmVersion %*"
+            $env:PATH = "$shims;$env:PATH"
+        }
+    }
     # Brave cannot be checked out beneath another repository's discovery.
     $env:GIT_CEILING_DIRECTORIES = $Root
     # For every Git process of this build only; your own settings stay as they are.
@@ -247,7 +259,7 @@ function Sync-Sources {
         Push-Location $brave
         try {
             $init = 'run', 'init', '--target_os=win', '--target_arch=x64', '--no-history'
-            if (Get-Command corepack -ErrorAction SilentlyContinue) { Invoke-Checked corepack pnpm @init }
+            if (Get-Command corepack -ErrorAction SilentlyContinue) { Invoke-Checked corepack "pnpm@$pnpmVersion" @init }
             else { Invoke-Checked pnpm @init }
         }
         finally { Pop-Location }
@@ -287,7 +299,8 @@ function Build-Browser {
     try {
         foreach ($target in @($first, '')) {
             $arguments = $common
-            if ($target) { $arguments = $common + $target }
+            # Every error of the project's own targets in one run, not the first.
+            if ($target) { $arguments = $common + $target + '--ninja=k:0' }
             if ($Deadline) { python $stage run --deadline $Deadline -- node @arguments }
             else { node @arguments }
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

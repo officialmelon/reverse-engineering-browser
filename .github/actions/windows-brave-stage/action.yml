@@ -36,12 +36,13 @@ runs:
         foreach ($folder in $unused) {
           if ($folder -and (Test-Path $folder)) { cmd /c rmdir /s /q "$folder" }
         }
-        Add-MpPreference -ExclusionPath C:\b -ErrorAction SilentlyContinue
+        Add-MpPreference -ExclusionPath D:\b -ErrorAction SilentlyContinue
         Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
-        # The tree stays at C:\b in every stage, because build outputs name it.
-        # The saved tree goes to another drive when that one has more room.
-        $drive = Get-PSDrive -PSProvider FileSystem | Sort-Object Free -Descending | Select-Object -First 1
-        "ARCHIVES=$($drive.Name):\reb-archive" >> $env:GITHUB_ENV
+        # The tree stays at D:\b in every stage, because build outputs name it.
+        # D: is the runner's roomy drive (147 GB free against 37 GB on C:), and
+        # the saved tree goes to C:, so that the two never share one drive.
+        if (-not (Test-Path D:\) -or (Get-PSDrive D).Free -lt 120GB) { throw 'This runner has no D: with 120 GB free.' }
+        "ARCHIVES=C:\reb-archive" >> $env:GITHUB_ENV
 
     - name: Install the Windows SDK
       shell: pwsh
@@ -56,11 +57,47 @@ runs:
         $process = Start-Process -FilePath $installer -ArgumentList $arguments -PassThru -Wait
         if ($process.ExitCode -notin 0, 3010) { throw "SDK setup failed with $($process.ExitCode)" }
 
+    # A fix continues from the tree the last run of this branch saved. A commit
+    # message with [fresh build] starts over.
+    - name: Find an earlier tree
+      id: earlier
+      if: inputs.stage == '1'
+      shell: pwsh
+      env:
+        GH_TOKEN: ${{ github.token }}
+        MESSAGE: ${{ github.event.head_commit.message }}
+      run: |
+        if ("$env:MESSAGE".Contains('[fresh build]')) { exit 0 }
+        $found = gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts?name=brave-tree&per_page=50" | ConvertFrom-Json
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        $tree = $found.artifacts | Where-Object {
+          -not $_.expired -and $_.workflow_run.head_branch -eq $env:GITHUB_REF_NAME -and
+          $_.workflow_run.head_repository_id -eq $_.workflow_run.repository_id
+        } | Sort-Object created_at -Descending | Select-Object -First 1
+        if ($tree) { "run=$($tree.workflow_run.id)" >> $env:GITHUB_OUTPUT; "Continuing from run $($tree.workflow_run.id)" }
+
+    - name: Fetch the earlier tree
+      if: steps.earlier.outputs.run != ''
+      uses: actions/download-artifact@v8
+      with:
+        name: brave-tree
+        path: ${{ env.ARCHIVES }}
+        run-id: ${{ steps.earlier.outputs.run }}
+        github-token: ${{ github.token }}
+
+    - name: Restore the earlier tree
+      if: steps.earlier.outputs.run != ''
+      shell: pwsh
+      run: |
+        python scripts/windows/build-brave-stage.py restore "$env:ARCHIVES\tree.7z" D:\b
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        Remove-Item "$env:ARCHIVES\tree.7z"
+
     - name: Sync the pinned sources
       if: inputs.stage == '1'
       shell: pwsh
       run: |
-        ./scripts/windows/build-brave.ps1 -Root C:\b -Step Sync -MinimumFreeGB 0
+        ./scripts/windows/build-brave.ps1 -Root D:\b -Step Sync -MinimumFreeGB 0
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
     - name: Fetch the previous stage's tree
@@ -74,7 +111,7 @@ runs:
       if: inputs.stage != '1'
       shell: pwsh
       run: |
-        python scripts/windows/build-brave-stage.py restore "$env:ARCHIVES\tree.7z" C:\b
+        python scripts/windows/build-brave-stage.py restore "$env:ARCHIVES\tree.7z" D:\b
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
         Remove-Item "$env:ARCHIVES\tree.7z"
 
@@ -82,12 +119,12 @@ runs:
       id: build
       shell: pwsh
       run: |
-        ./scripts/windows/build-brave.ps1 -Root C:\b -Step Build -Deadline $env:BUILD_DEADLINE -MinimumFreeGB 0
+        ./scripts/windows/build-brave.ps1 -Root D:\b -Step Build -Deadline $env:BUILD_DEADLINE -MinimumFreeGB 0
         $result = $LASTEXITCODE
         Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
         if ($result -eq 124) { 'finished=false' >> $env:GITHUB_OUTPUT; exit 0 }
-        if ($result) { exit $result }
-        ./scripts/windows/build-brave.ps1 -Root C:\b -Step Package -Destination C:\reb-dist\browser
+        if ($result) { 'finished=failed' >> $env:GITHUB_OUTPUT; "::error::The build failed with exit code $result"; exit 0 }
+        ./scripts/windows/build-brave.ps1 -Root D:\b -Step Package -Destination C:\reb-dist\browser
         & 'C:\Program Files\7-Zip\7z.exe' a -tzip -mx=5 -bso0 -bsp0 "$env:ARCHIVES\reverse-engineering-browser-windows-x64.zip" C:\reb-dist\browser
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
         'finished=true' >> $env:GITHUB_OUTPUT
@@ -102,14 +139,14 @@ runs:
         if-no-files-found: error
 
     - name: Save the tree
-      if: steps.build.outputs.finished == 'false'
+      if: steps.build.outputs.finished == 'false' || steps.build.outputs.finished == 'failed'
       shell: pwsh
       run: |
-        python scripts/windows/build-brave-stage.py save C:\b "$env:ARCHIVES\tree.7z"
+        python scripts/windows/build-brave-stage.py save D:\b "$env:ARCHIVES\tree.7z"
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
     - name: Upload the tree
-      if: steps.build.outputs.finished == 'false'
+      if: steps.build.outputs.finished == 'false' || steps.build.outputs.finished == 'failed'
       uses: actions/upload-artifact@v7
       with:
         name: brave-tree
@@ -118,3 +155,9 @@ runs:
         retention-days: 2
         overwrite: true
         if-no-files-found: error
+
+    # Only now, so that the tree above is kept for the run that brings the fix.
+    - name: Report a failed build
+      if: steps.build.outputs.finished == 'failed'
+      shell: pwsh
+      run: exit 1
