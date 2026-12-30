@@ -49,7 +49,8 @@ $output = "$chromium\out\Static"
 $state = "$Root\reb-state"
 # Brave asks for any pnpm from this one up, and Corepack then takes the newest,
 # prereleases included, which can refuse Brave's settings.
-$pnpmVersion = '11.11.0'
+# This is the version web-discovery-project, one of Brave's parts, insists on.
+$pnpmVersion = '11.25.0'
 $stacks = @(
     @{ Name = 'brave'; Source = "$integration\patches"; Checkout = $brave },
     @{ Name = 'chromium'; Source = "$integration\patches\chromium"; Checkout = $chromium },
