@@ -29,6 +29,8 @@ jobs:
     runs-on: windows-2025-vs2026
     timeout-minutes: 60
     steps:
+      - name: Keep the line endings of the repository
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
       - name: Build
         shell: pwsh
@@ -53,6 +55,8 @@ jobs:
     runs-on: windows-2025-vs2026
     timeout-minutes: 120
     steps:
+      - name: Keep the line endings of the repository
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
       - name: Use the current Rust
         shell: pwsh
@@ -105,6 +109,8 @@ jobs:
     runs-on: windows-2025-vs2026
     timeout-minutes: 60
     steps:
+      - name: Keep the line endings of the repository
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
       - name: Use the current Rust
         shell: pwsh
@@ -124,6 +130,8 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: windows-2025-vs2026
     steps:
+      - name: Keep the line endings of the repository
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
