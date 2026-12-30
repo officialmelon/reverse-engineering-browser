@@ -48,6 +48,13 @@ bool ValidateTokenFile(const int descriptor, const std::string& path, std::strin
 }
 
 bool FillRandomToken(LocalIpcToken& token, std::string& error) {
+#if defined(_WIN32)
+  if (reb::win::SecureRandom(token.data(), token.size()) != 0) {
+    error = "Unable to read random bytes";
+    return false;
+  }
+  return true;
+#else
   const int descriptor = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
   if (descriptor < 0) {
     error = "Unable to open /dev/urandom: " + std::string(std::strerror(errno));
@@ -60,6 +67,7 @@ bool FillRandomToken(LocalIpcToken& token, std::string& error) {
     return false;
   }
   return read;
+#endif
 }
 
 // A name beside `path` that no other socket of this machine is using: the
@@ -67,14 +75,20 @@ bool FillRandomToken(LocalIpcToken& token, std::string& error) {
 // path has a small limit.
 std::string StagingSocketPath(const std::string& path) {
   static std::atomic<unsigned> count{0};
+  #if defined(_WIN32)
+  const std::size_t slash = path.find_last_of("/\\");
+#else
   const std::size_t slash = path.rfind('/');
+#endif
   const std::string folder = slash == std::string::npos ? "" : path.substr(0, slash + 1);
   return folder + "." + std::to_string(getpid()) + "." + std::to_string(count.fetch_add(1));
 }
 
 // One step for whoever watches `to`, and it fails when `to` exists.
 bool RenameWithoutReplacing(const std::string& from, const std::string& to) {
-#if defined(__APPLE__)
+#if defined(_WIN32)
+  return reb_rename_noreplace(from.c_str(), to.c_str()) == 0;
+#elif defined(__APPLE__)
   return renamex_np(from.c_str(), to.c_str(), RENAME_EXCL) == 0;
 #else
   return renameat2(AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0;

@@ -139,7 +139,7 @@ bool SameToken(const reb::NativeProbeLocalIpcToken& left,
 }
 
 bool SameUser(int socket) {
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(_WIN32)
   uid_t user = 0;
   gid_t group = 0;
   return getpeereid(socket, &user, &group) == 0 && user == geteuid();

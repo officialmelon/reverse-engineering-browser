@@ -37,7 +37,7 @@ class EvidenceGuard final {
 
   [[nodiscard]] bool Acquire(const std::filesystem::path& root, const std::string& name) noexcept {
     if (descriptor_ >= 0 || name.empty() || name == "." || name == ".." ||
-        name.find('/') != std::string::npos) {
+        !SafeName(name)) {
       return false;
     }
     // An explicitly configured root may be a symlink; all entries below this
@@ -95,6 +95,12 @@ class EvidenceGuard final {
 
   [[nodiscard]] int Directory() const noexcept { return directory_; }
   [[nodiscard]] static bool SafeName(const std::string_view name) noexcept {
+    #if defined(_WIN32)
+    // A backslash separates folders and a colon names a stream of a file.
+    if (name.find_first_of("\\:") != std::string_view::npos) {
+      return false;
+    }
+#endif
     return !name.empty() && name != "." && name != ".." && name.find('/') == std::string_view::npos;
   }
   [[nodiscard]] static bool SafeFile(const struct stat& metadata) noexcept {

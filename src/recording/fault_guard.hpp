@@ -29,6 +29,43 @@
 //
 // Not for sanitizer builds, which own SIGSEGV and SIGBUS themselves.
 
+#if defined(_WIN32)
+#include <excpt.h>
+
+// Structured exception handling does here what the signal handler does below.
+// (Windows also refuses to truncate a file that is mapped, so a page cannot make
+// these faults while the recorder holds its view.)
+#define REB_FAULT_GUARD_ENABLED 1
+
+namespace reb::recording::detail {
+
+class FaultGuard final {
+ public:
+  static void Install() noexcept {}
+
+  // Runs `work`. False when it was cut short by a fault on a mapped ring.
+  template <typename Work>
+  static bool Run(Work&& work) noexcept {
+    __try {
+      work();
+      return true;
+    } __except (Filter(_exception_code())) {
+      return false;
+    }
+  }
+
+ private:
+  static int Filter(const unsigned long code) noexcept {
+    // Access violation and in-page error only: anything else is a bug.
+    return code == 0xC0000005UL || code == 0xC0000006UL ? EXCEPTION_EXECUTE_HANDLER
+                                                        : EXCEPTION_CONTINUE_SEARCH;
+  }
+};
+
+}  // namespace reb::recording::detail
+
+#else  // !_WIN32
+
 #include <setjmp.h>
 #include <signal.h>
 
@@ -101,5 +138,7 @@ class FaultGuard final {
 };
 
 }  // namespace reb::recording::detail
+
+#endif  // _WIN32
 
 #endif  // REB_RECORDING_FAULT_GUARD_HPP_

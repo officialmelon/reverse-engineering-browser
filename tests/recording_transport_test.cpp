@@ -253,7 +253,11 @@ void TestKilledAtRandomMoments() {
 // finds out that the producer is gone the way it does for a real one.
 pid_t IdleProcess() {
   pid_t pid = 0;
+#if defined(_WIN32)
+  const char* const args[] = {self_path.c_str(), "--child-idle", nullptr};
+#else
   const char* const args[] = {"/bin/sleep", "600", nullptr};
+#endif
   if (posix_spawn(&pid, args[0], nullptr, nullptr, const_cast<char* const*>(args), environ) != 0) {
     return -1;
   }
@@ -491,7 +495,9 @@ void TestRecorderProcessGrantsAndEnds() {
   const ProgressFile progress(progress_path, true);
   const pid_t pid = SpawnProducer(rings[1].descriptor, 21, progress_path, "finish", 50000);
   Check(pid > 0 && Reap(pid) == 0, "a producer writes through a descriptor it received");
-  Check(client.Status(reply, error) && reply.counters[1] == 1, "one ring is now claimed");
+  // The recorder sees a claim on its next look at the rings.
+  Check(WaitFor(5000, [&] { return client.Status(reply, error) && reply.counters[1] == 1; }),
+        "one ring is now claimed");
   Check(client.Release(77, error), "the browser releases the process: " + error);
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
   for (const ReceivedRing& ring : rings) {
@@ -753,6 +759,24 @@ void TestReplyIsWholeOnlyWhenItAgreesWithItsDescriptors() {
 void TestRecorderEndsWhenItsParentIsKilled() {
   const TempDirectory directory("orphan");
   const std::string recording = directory.path() + "/recording";
+#if defined(_WIN32)
+  // No fork: the middle process is this program again, and it names its recorder
+  // in a file.
+  const std::string pid_path = directory.path() + "/recorder-pid";
+  pid_t middle = -1;
+  const char* const args[] = {self_path.c_str(), "--child-middle", directory.path().c_str(),
+                              nullptr};
+  Check(posix_spawn(&middle, args[0], nullptr, nullptr, const_cast<char* const*>(args), environ) ==
+            0,
+        "a middle process starts");
+  pid_t recorder_pid = -1;
+  Check(WaitFor(20000,
+                [&] {
+                  std::ifstream file(pid_path);
+                  return static_cast<bool>(file >> recorder_pid) && recorder_pid > 0;
+                }),
+        "the middle process started a recorder");
+#else
   int pipe_fds[2] = {-1, -1};
   Check(pipe(pipe_fds) == 0, "a pipe tells the test which recorder it is");
   const pid_t middle = fork();
@@ -777,6 +801,7 @@ void TestRecorderEndsWhenItsParentIsKilled() {
             recorder_pid > 0,
         "the middle process started a recorder");
   close(pipe_fds[0]);
+#endif
   RecorderClient client;
   std::string error;
   Check(client.Connect(directory.path() + "/recorder.sock", directory.path() + "/token", kSessionId,
@@ -1383,6 +1408,19 @@ void TestFullDiskOnSmallImage() {
 }
 #endif
 
+#if defined(_WIN32)
+int RunChildMiddle(const std::string& directory) {
+  RecorderProcess recorder(directory + "/recording", directory);
+  {
+    std::ofstream file(directory + "/recorder-pid.part");
+    file << recorder.pid();
+  }
+  std::filesystem::rename(directory + "/recorder-pid.part", directory + "/recorder-pid");
+  pause();
+  return 0;
+}
+#endif
+
 }  // namespace
 
 int main(const int argc, char* argv[]) {
@@ -1391,6 +1429,14 @@ int main(const int argc, char* argv[]) {
   }
   char resolved[4096];
   self_path = realpath(argv[0], resolved) != nullptr ? resolved : argv[0];
+#if defined(_WIN32)
+  if (argc >= 2 && std::string(argv[1]) == "--child-idle") {
+    return pause();
+  }
+  if (argc >= 3 && std::string(argv[1]) == "--child-middle") {
+    return RunChildMiddle(argv[2]);
+  }
+#endif
   const std::uint64_t started = NowMs();
   struct Step {
     const char* name;

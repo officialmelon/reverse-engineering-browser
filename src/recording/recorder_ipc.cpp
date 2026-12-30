@@ -4,6 +4,7 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
+#include <array>
 #include <cerrno>
 #include <cstring>
 #include <span>
@@ -17,6 +18,65 @@ constexpr std::size_t kControlBytes = 256;
 
 }  // namespace
 
+#if defined(_WIN32)
+// Windows has no SCM_RIGHTS: each file handle is duplicated into the peer and
+// its value follows the reply (docs/development/windows-ipc.md).
+bool SendReply(const int socket,
+               const RecorderReply& reply,
+               const std::vector<int>& descriptors,
+               std::string& error) {
+  if (descriptors.size() > kMaxRingsPerGrant) {
+    error = "too many descriptors for one reply";
+    return false;
+  }
+  std::array<std::byte, sizeof(RecorderReply) + kMaxRingsPerGrant * sizeof(std::uint64_t)> message{};
+  std::memcpy(message.data(), &reply, sizeof(reply));
+  std::size_t size = sizeof(reply);
+  for (const int descriptor : descriptors) {
+    std::uint64_t handle = 0;
+    if (reb::win::SendHandleToPeer(socket, descriptor, &handle) != 0) {
+      error = std::string("cannot pass a ring to the peer: ") + std::strerror(errno);
+      return false;
+    }
+    std::memcpy(message.data() + size, &handle, sizeof(handle));
+    size += sizeof(handle);
+  }
+  return WriteExact(socket, std::span<const std::byte>(message.data(), size), error);
+}
+
+bool ReceiveReply(const int socket,
+                  RecorderReply& reply,
+                  std::vector<int>& descriptors,
+                  std::string& error) {
+  descriptors.clear();
+  if (!ReadExact(socket, std::as_writable_bytes(std::span(&reply, 1)), error)) {
+    error = "the recorder closed the connection or sent a short reply";
+    return false;
+  }
+  if (reply.magic != kRecorderMagic || reply.version != kRecorderProtocolVersion ||
+      reply.ring_count > kMaxRingsPerGrant) {
+    error = "the reply is not one this client understands";
+    return false;
+  }
+  for (std::uint32_t index = 0; index < reply.ring_count; ++index) {
+    std::uint64_t handle = 0;
+    int descriptor = -1;
+    if (ReadExact(socket, std::as_writable_bytes(std::span(&handle, 1)), error)) {
+      descriptor = reb::win::AdoptHandle(handle);
+    }
+    if (descriptor < 0) {
+      error = "a ring handle of the reply could not be taken";
+      for (const int taken : descriptors) {
+        close(taken);
+      }
+      descriptors.clear();
+      return false;
+    }
+    descriptors.push_back(descriptor);
+  }
+  return true;
+}
+#else
 bool SendReply(const int socket,
                const RecorderReply& reply,
                const std::vector<int>& descriptors,
@@ -106,6 +166,7 @@ bool ReceiveReply(const int socket,
   }
   return true;
 }
+#endif
 
 bool SendRequest(const int socket, const RecorderRequest& request, std::string& error) {
   return WriteExact(socket, std::as_bytes(std::span(&request, 1)), error);

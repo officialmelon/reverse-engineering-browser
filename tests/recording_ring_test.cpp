@@ -5,6 +5,10 @@
 #include <signal.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -236,6 +240,26 @@ inline void* page = nullptr;
 inline std::size_t length = 0;
 inline std::atomic<void*> address{nullptr};
 
+#if defined(_WIN32)
+LONG NTAPI Handler(EXCEPTION_POINTERS* fault) {
+  if (fault->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) {
+    return EXCEPTION_CONTINUE_SEARCH;
+  }
+  void* expected = nullptr;
+  address.compare_exchange_strong(
+      expected, reinterpret_cast<void*>(fault->ExceptionRecord->ExceptionInformation[1]));
+  mprotect(page, length, PROT_READ | PROT_WRITE);
+  return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+void* installed = nullptr;
+void Install() {
+  installed = AddVectoredExceptionHandler(1, &Handler);
+}
+void Remove() {
+  RemoveVectoredExceptionHandler(installed);
+}
+#else
 void Handler(int, siginfo_t* info, void*) {
   void* expected = nullptr;
   address.compare_exchange_strong(expected, info->si_addr);
@@ -250,6 +274,11 @@ void Install() {
   sigaction(SIGSEGV, &action, nullptr);
   sigaction(SIGBUS, &action, nullptr);
 }
+void Remove() {
+  signal(SIGSEGV, SIG_DFL);
+  signal(SIGBUS, SIG_DFL);
+}
+#endif
 }  // namespace first_store
 
 // A producer that gives up stores the final count and then the state: a reader
@@ -272,8 +301,7 @@ void TestGiveUpStoresCountBeforeState() {
   Check(mprotect(ring.base, page, PROT_READ) == 0, "the header page is made read-only");
   const RingWords answer = producer.MoreWords(6);
   mprotect(ring.base, page, PROT_READ | PROT_WRITE);
-  signal(SIGSEGV, SIG_DFL);
-  signal(SIGBUS, SIG_DFL);
+  first_store::Remove();
   Check(answer.begin == answer.end && producer.gave_up() == GaveUpReason::kRecorderSaidStopped,
         "a producer asking a stopped recorder for room gives up");
   Check(first_store::address.load() == static_cast<void*>(&header.finished),

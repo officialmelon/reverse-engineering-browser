@@ -33,6 +33,15 @@
 
 namespace {
 
+// rename(2), which replaces; the CRT's does not.
+int ReplaceFile(const char* from, const char* to) {
+#if defined(_WIN32)
+  return reb_rename(from, to);
+#else
+  return std::rename(from, to);
+#endif
+}
+
 using namespace reb::recording;
 using namespace reb::recording::test;
 
@@ -286,7 +295,7 @@ void TestHostileCounters() {
 
 // -- A page shortens its ring file ------------------------------------------------------
 
-#if REB_FAULT_GUARD_ENABLED
+#if REB_FAULT_GUARD_ENABLED && !defined(_WIN32)
 void RunTruncation(const std::uint32_t heartbeat_ms, const std::string& label) {
   const TempDirectory directory("hard-truncate");
   const std::string recording = directory.path() + "/recording";
@@ -337,6 +346,29 @@ void TestTruncatedRing() {
   RunTruncation(600000, "found by the fault");
 }
 #endif  // REB_FAULT_GUARD_ENABLED
+
+#if defined(_WIN32)
+// Windows refuses to shorten a file that is mapped, so while the recorder holds
+// its view no page can take a ring's pages away from it. The guard that would
+// catch that fault is checked on its own.
+void TestRingCannotBeShortened() {
+  const TempDirectory directory("hard-truncate");
+  const std::unique_ptr<Recorder> recorder =
+      StartRecorder(Options(directory.path() + "/recording"));
+  const std::vector<GrantedRing> rings = GrantRings(*recorder, 1, 1);
+  const std::unique_ptr<MappedRing> ring = ClaimRing(rings[0]);
+  PutStream(ring->view, 300, true);
+  Check(ftruncate(rings[0].descriptor, 0) != 0, "a mapped ring cannot be cut to nothing");
+  Check(ftruncate(rings[0].descriptor, static_cast<off_t>(kRingHeaderBytes)) != 0,
+        "nor to its header");
+  MarkEnded(*ring);
+  const RecorderResult result = recorder->Finish();
+  Check(result.streams == 1 && result.streams_not_whole == 0, "and its stream is whole");
+  Check(!reb::recording::detail::FaultGuard::Run(
+            [] { *static_cast<volatile int*>(nullptr) = 1; }),
+        "the fault guard returns from an access violation");
+}
+#endif
 
 // A worker learns that it is a worker after it has claimed its ring, so the kind
 // in the manifest follows the header while the stream is live, and only to a
@@ -393,7 +425,7 @@ void TestThreadKindIsReadAgain() {
             std::to_string(report.streams.empty() ? 0U : report.streams[0].thread_kind));
 }
 
-#if REB_FAULT_GUARD_ENABLED
+#if REB_FAULT_GUARD_ENABLED && !defined(_WIN32)
 // A page shortens its ring while the recorder is reading it to store words, the
 // moment the first version of the store held a lock in the guard: the jump out
 // of the fault left the lock held, every later store and the end of the recording
@@ -797,6 +829,11 @@ void TestRemovedRingGivesItsBlocksBack() {
     struct stat info {};
     return fstat(descriptor, &info) == 0 ? static_cast<std::uint64_t>(info.st_size) : 0;
   };
+#if defined(_WIN32)
+  // A mapped file cannot be cut here, so a removed ring gives its blocks back
+  // only when the recorder and the page have both let go of it.
+  static_cast<void>(size_of);
+#else
   Check(size_of(rings[0].descriptor) == kRingHeaderBytes,
         "the ring of a thread that ended keeps its header and no words: " +
             std::to_string(size_of(rings[0].descriptor)));
@@ -806,6 +843,7 @@ void TestRemovedRingGivesItsBlocksBack() {
   Check(size_of(rings[2].descriptor) == kRingHeaderBytes + rings[2].capacity_words * 8,
         "the ring of a thread that may still write keeps its size: " +
             std::to_string(size_of(rings[2].descriptor)));
+#endif
   // A thread without a ring adds to the ring its process holds, which is gone
   // now; the recorder still reads the count.
   RingProducer::RecordUnserved(mapped[0]->view);
@@ -837,7 +875,7 @@ void TestManifestReplaceRefusedForRoom() {
       errno = ENOSPC;
       return -1;
     }
-    return std::rename(from, to);
+    return ReplaceFile(from, to);
   };
   const std::unique_ptr<Recorder> recorder = StartRecorder(options);
   const std::vector<GrantedRing> rings = GrantRings(*recorder, 1, 1);
@@ -879,7 +917,7 @@ void TestManifestRetryEndsAtItsDeadline() {
       errno = ENOSPC;
       return -1;
     }
-    return std::rename(from, to);
+    return ReplaceFile(from, to);
   };
   const std::unique_ptr<Recorder> recorder = StartRecorder(options);
   const std::vector<GrantedRing> rings = GrantRings(*recorder, 1, 1);
@@ -1358,16 +1396,32 @@ void TestReserveIsNotTakenByWords() {
 
 }  // namespace
 
-int main(const int, char* argv[]) {
+int main(const int argc, char* argv[]) {
   char resolved[4096];
   self_path = realpath(argv[0], resolved) != nullptr ? resolved : argv[0];
+#if defined(_WIN32)
+  if (argc >= 2 && std::string(argv[1]) == "--child-descriptor-limit") {
+    return TestDescriptorLimitClamped();
+  }
+#else
+  static_cast<void>(argc);
+#endif
   const std::uint64_t started = NowMs();
   // The one test that lowers the hard limit runs apart, before any thread exists.
   {
+#if defined(_WIN32)
+    pid_t child = -1;
+    const char* const args[] = {self_path.c_str(), "--child-descriptor-limit", nullptr};
+    if (posix_spawn(&child, args[0], nullptr, nullptr, const_cast<char* const*>(args), environ) !=
+        0) {
+      child = -1;
+    }
+#else
     const pid_t child = fork();
     if (child == 0) {
       _exit(TestDescriptorLimitClamped());
     }
+#endif
     int status = 0;
     waitpid(child, &status, 0);
     Check(child > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0,
@@ -1384,9 +1438,13 @@ int main(const int, char* argv[]) {
       {"hostile counters", TestHostileCounters},
       {"thread kind", TestThreadKindIsReadAgain},
 #if REB_FAULT_GUARD_ENABLED
+#if defined(_WIN32)
+      {"ring cannot be shortened", TestRingCannotBeShortened},
+#else
       {"truncated ring", TestTruncatedRing},
       {"truncated while storing", TestTruncatedWhileTheRecorderStores},
       {"truncated while hashing", TestTruncatedWhileTheRecorderHashes},
+#endif
 #endif
       {"descriptor limit", TestDescriptorLimitRaised},
       {"interrupt", TestInterruptIsIgnoredWhenTheLauncherSaysSo},

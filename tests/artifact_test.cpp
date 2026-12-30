@@ -549,7 +549,11 @@ void CheckStreams() {
 #define REB_TEST_LIBC_NOEXCEPT
 #endif
 
+#if defined(_WIN32)
+int FakeStatvfs(const int, struct statvfs* const volume) {
+#else
 extern "C" int fstatvfs(const int, struct statvfs* const volume) REB_TEST_LIBC_NOEXCEPT {
+#endif
   if (g_free_space_fails) {
     errno = EIO;
     return -1;
@@ -562,7 +566,11 @@ extern "C" int fstatvfs(const int, struct statvfs* const volume) REB_TEST_LIBC_N
   return 0;
 }
 
+#if defined(_WIN32)
+int FakeFsync(const int descriptor) {
+#else
 extern "C" int fsync(const int descriptor) {
+#endif
   struct stat metadata {};
   if (g_failures_left > 0 && g_failing_inode != 0 && fstat(descriptor, &metadata) == 0 &&
       metadata.st_ino == g_failing_inode) {
@@ -661,6 +669,10 @@ void CheckCompletions() {
 }
 
 int main() {
+#if defined(_WIN32)
+  reb::win::fstatvfs_hook = &FakeStatvfs;
+  reb::win::fsync_hook = &FakeFsync;
+#endif
   CheckFraming();
   CheckManifestRollback();
   CheckCanvasReopens();

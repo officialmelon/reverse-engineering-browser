@@ -178,6 +178,11 @@ void Stream::Unmap() {
 }
 
 void Stream::KeepHeaderOnly() {
+#if defined(_WIN32)
+  // Windows unmaps whole views only, and a second view of the first page would
+  // move the header under its readers. The mapping stays whole.
+  return;
+#endif
   const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
   const std::size_t keep = (kRingHeaderBytes + page - 1) / page * page;
   if (map != nullptr && map_bytes > keep) {

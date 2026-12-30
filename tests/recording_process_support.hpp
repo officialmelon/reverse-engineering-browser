@@ -5,6 +5,7 @@
 // processes (this test binary run again with --child-producer), the recorder
 // service binary, and a reader of what a recording stored.
 
+#include <algorithm>
 #include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
@@ -43,7 +44,15 @@ class TempDirectory final {
  public:
   explicit TempDirectory(const std::string& name) {
     const char* base = std::getenv("TMPDIR");
+#if defined(_WIN32)
+    if (base == nullptr || *base == '\0') {
+      base = std::getenv("TEMP");
+    }
+#endif
     std::string pattern = std::string(base != nullptr && *base != '\0' ? base : "/tmp");
+#if defined(_WIN32)
+    std::replace(pattern.begin(), pattern.end(), '\\', '/');
+#endif
     if (pattern.back() != '/') {
       pattern += '/';
     }

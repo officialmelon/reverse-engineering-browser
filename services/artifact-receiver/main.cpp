@@ -209,7 +209,7 @@ bool ParseOptions(const int argc, char* argv[], Options& options) {
 }
 
 bool PeerIsCurrentUser(const int descriptor) noexcept {
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(_WIN32)
   uid_t user_id = 0;
   gid_t group_id = 0;
   return getpeereid(descriptor, &user_id, &group_id) == 0 && user_id == geteuid();

@@ -925,7 +925,19 @@ struct Damage {
 
 // Runs the verifier program; its output and exit status.
 std::string RunVerifier(const std::string& arguments, int& status) {
+#if defined(_WIN32)
+  // cmd.exe knows only double quotes, and strips the outer pair of the line.
+  std::string quoted = arguments;
+  for (char& c : quoted) {
+    if (c == '\'') {
+      c = '"';
+    }
+  }
+  const std::string command =
+      "\"\"" + SiblingBinary("reb-recording-verify") + "\" " + quoted + " 2>&1\"";
+#else
   const std::string command = SiblingBinary("reb-recording-verify") + " " + arguments + " 2>&1";
+#endif
   FILE* pipe = popen(command.c_str(), "r");
   std::string output;
   if (pipe == nullptr) {

@@ -6,6 +6,8 @@
 
 #include "components/reverse_engineering_browser/common/native_console_turn.h"
 
+#include <fcntl.h>
+#include <spawn.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -16,6 +18,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <vector>
@@ -134,15 +137,32 @@ void CheckOrder() {
   Check(late >= kRounds / 2, "rounds in which the command had begun");
 }
 
+#if defined(_WIN32)
+// No fork: the second process is this program again, sharing a mapped file.
+std::string self;
+#endif
+
+struct ProcessShared {
+  std::atomic<std::uint32_t> ready;
+  std::array<NativeConsoleTurnWord, 20'000> words;
+  std::array<std::uint8_t, 20'000> begun;
+};
+
 void CheckProcesses() {
   constexpr std::size_t kRounds = 20'000;
-  struct Shared {
-    std::atomic<std::uint32_t> ready;
-    std::array<NativeConsoleTurnWord, kRounds> words;
-    std::array<std::uint8_t, kRounds> begun;
-  };
+  using Shared = ProcessShared;
+#if defined(_WIN32)
+  char pattern[] = "reb-turn-XXXXXX";
+  Check(mkdtemp(pattern) != nullptr, "a folder for the shared file");
+  const std::string path = std::string(pattern) + "/shared";
+  const int file = open(path.c_str(), O_RDWR | O_CREAT, 0600);
+  Check(file >= 0 && ftruncate(file, sizeof(Shared)) == 0, "a file for two processes");
+  void* const memory =
+      mmap(nullptr, sizeof(Shared), PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);
+#else
   void* const memory =
       mmap(nullptr, sizeof(Shared), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+#endif
   Check(memory != MAP_FAILED, "memory for two processes");
   auto& shared = *static_cast<Shared*>(memory);
   const auto meet = [&shared] {
@@ -150,6 +170,12 @@ void CheckProcesses() {
     while (shared.ready < 2)
       std::this_thread::yield();
   };
+#if defined(_WIN32)
+  pid_t child = -1;
+  const char* const args[] = {self.c_str(), "--child", path.c_str(), nullptr};
+  Check(posix_spawn(&child, args[0], nullptr, nullptr, const_cast<char* const*>(args), environ) == 0,
+        "a second process");
+#else
   const pid_t child = fork();
   Check(child >= 0, "a second process");
   if (child == 0) {
@@ -158,6 +184,7 @@ void CheckProcesses() {
       shared.begun[index] = BeginNativeConsoleTurn(shared.words[index]) ? 1 : 0;
     _exit(0);
   }
+#endif
   std::vector<bool> withdrawn(kRounds);
   meet();
   for (std::size_t index = 0; index < kRounds; ++index)
@@ -171,11 +198,41 @@ void CheckProcesses() {
           "the word says which process");
   }
   munmap(memory, sizeof(Shared));
+#if defined(_WIN32)
+  close(file);
+  unlink(path.c_str());
+  rmdir(pattern);
+#endif
 }
+
+#if defined(_WIN32)
+int RunChild(const char* path) {
+  const int file = open(path, O_RDWR);
+  void* const memory =
+      mmap(nullptr, sizeof(ProcessShared), PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);
+  if (memory == MAP_FAILED)
+    return 1;
+  auto& shared = *static_cast<ProcessShared*>(memory);
+  ++shared.ready;
+  while (shared.ready < 2)
+    std::this_thread::yield();
+  for (std::size_t index = 0; index < shared.words.size(); ++index)
+    shared.begun[index] = BeginNativeConsoleTurn(shared.words[index]) ? 1 : 0;
+  return 0;
+}
+#endif
 
 }  // namespace
 
+#if defined(_WIN32)
+int main(int argc, char** argv) {
+  if (argc >= 3 && std::string(argv[1]) == "--child")
+    return RunChild(argv[2]);
+  char resolved[4096];
+  self = realpath(argv[0], resolved) != nullptr ? resolved : argv[0];
+#else
 int main() {
+#endif
   CheckOneSideAtATime();
   CheckThreads();
   CheckOrder();

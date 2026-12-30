@@ -81,6 +81,14 @@ constexpr char kNoThreadClaimedReasonEnd[] =
 // it takes (21 seconds were seen for ten counted).
 constexpr std::chrono::milliseconds kRoomRetryWait{100};
 
+int RenameReplacing(const char* from, const char* to) noexcept {
+#if defined(_WIN32)
+  return reb_rename(from, to);  // the CRT's rename does not replace
+#else
+  return rename(from, to);
+#endif
+}
+
 std::int64_t SteadyNowNs() noexcept {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(
              std::chrono::steady_clock::now().time_since_epoch())
@@ -929,7 +937,7 @@ bool Recorder::WriteManifestFile(const Manifest& manifest, std::string& error) {
     const char* failed_step = "cannot write the manifest: ";
     if (failure == 0) {
       failure = (options_.rename ? options_.rename(temporary.c_str(), final_path.c_str())
-                                 : rename(temporary.c_str(), final_path.c_str())) == 0
+                                 : RenameReplacing(temporary.c_str(), final_path.c_str())) == 0
                     ? 0
                     : errno;
       failed_step = "cannot replace the manifest: ";
