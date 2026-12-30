@@ -16,8 +16,8 @@ pub fn home_path(path: impl Into<PathBuf>) -> PathBuf {
 
 /// `text` with the home folder of each path in it as `~`.
 pub fn shown(text: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(home) if home.len() > 1 => text.replace(&home, "~"),
+    match crate::platform::home_dir().and_then(|home| home.into_string().ok()) {
+        Some(home) if home.len() > 1 => text.replace(&home, "~"),
         _ => text.to_owned(),
     }
 }

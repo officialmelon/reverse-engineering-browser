@@ -573,7 +573,10 @@ async fn event_window_large_store_counts_only_the_declared_tail() {
     use std::io::Write;
     let server = Server::start().await;
     let path = server.root.path().join("events.jsonl");
-    let mut file = std::fs::File::create(&path).unwrap();
+    // Put in place whole: the background index of a store that grows slowly can
+    // reach its end first, and the counts are then the whole store's.
+    let written = server.root.path().join("written.jsonl");
+    let mut file = std::fs::File::create(&written).unwrap();
     file.write_all(&jsonl(&[window_event(1, "canvas", "gap", "280")]))
         .unwrap();
     // Blank, bounded JSONL lines are valid separators. The old marker is over
@@ -591,6 +594,7 @@ async fn event_window_large_store_counts_only_the_declared_tail() {
     )]))
     .unwrap();
     drop(file);
+    std::fs::rename(&written, &path).unwrap();
     let response = server.get("/api/events?limit=1").await;
     assert_eq!(response.status(), 200);
     let body: Value = response.json().await.unwrap();

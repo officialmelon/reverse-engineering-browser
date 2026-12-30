@@ -64,12 +64,13 @@ jobs:
         run: |
           rustup update stable --no-self-update
           rustup default stable
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
             D:\t
-          key: windows-rust-${{ hashFiles('apps/**/Cargo.lock') }}
+          key: windows-rust-${{ github.run_id }}
+          restore-keys: windows-rust-
       - name: Build
         shell: pwsh
         run: |
@@ -86,6 +87,20 @@ jobs:
           path: D:\t\release\*.exe
           retention-days: 2
           if-no-files-found: error
+      - name: Build the tests
+        shell: pwsh
+        run: |
+          foreach ($crate in 'deobfuscator-worker', 'js-lexer', 'origin-trace-backend') {
+            cargo test --release --locked --no-run --manifest-path "apps/$crate/Cargo.toml"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      # Before the tests, so that a failing one leaves the next run a fast start.
+      - uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            D:\t
+          key: windows-rust-${{ github.run_id }}
       # One thread for the library: side by side, its workers can run a small
       # machine out of memory.
       - name: Test

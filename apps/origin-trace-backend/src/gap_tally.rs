@@ -227,6 +227,8 @@ mod tests {
         // Edited in place, with the same length and the same last bytes.
         std::fs::write(&store, gap(1, "7", "3") + &gap(2, "7", "1")).unwrap();
         assert_eq!(tally.drops(&store, "7").unwrap().between(0, None), 4);
+        // File times move once per tick of the system clock, 16 ms on Windows.
+        std::thread::sleep(std::time::Duration::from_millis(40));
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .open(&store)

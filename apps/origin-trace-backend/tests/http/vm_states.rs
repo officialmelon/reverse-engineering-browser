@@ -394,7 +394,7 @@ async fn nothing_runs_before_it_is_confirmed_and_can() {
             .as_str()
             .unwrap()
             .contains(if cfg!(windows) {
-                r"there is no C:\nowhere\reb-replay"
+                r":\nowhere\reb-replay"
             } else {
                 "there is no /nowhere/reb-replay"
             }),

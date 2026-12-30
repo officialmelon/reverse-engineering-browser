@@ -463,6 +463,8 @@ fn a_store_edited_in_place_is_indexed_again() {
         // The second edit puts the store's modification time back.
         let mut epoch = first.epoch;
         for put_back in [false, true] {
+            // File times move once per tick of the system clock, 16 ms on Windows.
+            std::thread::sleep(Duration::from_millis(40));
             let mut file = File::options().write(true).open(&path).unwrap();
             let modified = file.metadata().unwrap().modified().unwrap();
             file.seek(SeekFrom::Start(9_000)).unwrap();

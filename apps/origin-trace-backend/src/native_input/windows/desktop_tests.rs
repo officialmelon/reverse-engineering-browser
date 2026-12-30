@@ -136,9 +136,12 @@ fn drives_a_real_browser() {
             .unwrap(),
     );
     let pid = browser.0.id() as i32;
-    wait_for(pid, "the page", || tabs(pid), |tabs| {
-        tabs["active_title"] == "Probe Page"
-    });
+    wait_for(
+        pid,
+        "the page",
+        || tabs(pid),
+        |tabs| tabs["active_title"] == "Probe Page",
+    );
 
     let request = PageRequest {
         snapshot_id: None,

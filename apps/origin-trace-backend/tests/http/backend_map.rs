@@ -276,7 +276,12 @@ async fn a_bounded_wait_reports_progress_and_the_next_one_collects_the_map() {
         pause().await;
     }
     // Another selection is another map, and says nothing of this one.
-    assert_eq!(get("wait_ms=0&domain=nowhere.test").await.0, 202);
+    // It selects no row, so it can be done at once.
+    let (status, other) = get("wait_ms=0&domain=nowhere.test").await;
+    assert!(
+        status == 202 || (status == 200 && other["coverage"]["rows"] == 0),
+        "{status} {other}"
+    );
     // The recorder only ever appends.
     std::fs::OpenOptions::new()
         .append(true)
