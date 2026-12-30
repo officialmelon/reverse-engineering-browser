@@ -7,10 +7,14 @@
 
 #include "build/build_config.h"
 
+#if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_WIN)
 #if BUILDFLAG(IS_POSIX)
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#else
+#include "brave/components/reverse_engineering_browser/common/native_win_posix.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -198,7 +202,7 @@ bool NativeArtifactSocketClient::StartFromCommandLine(
     LOG(ERROR) << "Artifact capture requires --" << kArtifactSocketSwitch;
     return false;
   }
-  socket_path_ = command_line.GetSwitchValueASCII(kArtifactSocketSwitch);
+  socket_path_ = NativeSwitchText(command_line, kArtifactSocketSwitch);
   token_path_ = command_line.GetSwitchValuePath(kBrokerTokenFileSwitch);
   session_id_ = session_id;
   const int descriptor = Connect();
@@ -285,6 +289,13 @@ int NativeArtifactSocketClient::Connect() const {
   if (descriptor < 0) {
     return -1;
   }
+#if BUILDFLAG(IS_WIN)
+  if (!NativeSetSocketTimeouts(descriptor, kTransferTimeoutSeconds)) {
+    close(descriptor);
+    return -1;
+  }
+  NativeSetSocketBuffers(descriptor, kSocketBufferBytes, 0);
+#else
   const timeval timeout{kTransferTimeoutSeconds, 0};
   if (setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) != 0 ||
       setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0) {
@@ -294,6 +305,7 @@ int NativeArtifactSocketClient::Connect() const {
   // Only throughput depends on it, so a refusal keeps the default buffer.
   static_cast<void>(setsockopt(descriptor, SOL_SOCKET, SO_SNDBUF, &kSocketBufferBytes,
                                sizeof(kSocketBufferBytes)));
+#endif
   return descriptor;
 }
 

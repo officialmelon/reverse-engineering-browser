@@ -5,9 +5,15 @@
 
 #include "brave/components/reverse_engineering_browser/browser/native_console_session.h"
 
+#include "build/build_config.h"
+
+#if BUILDFLAG(IS_WIN)
+#include "brave/components/reverse_engineering_browser/common/native_win_posix.h"
+#else
 #include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 #include <cerrno>
 
@@ -214,7 +220,7 @@ class Session final {
          base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
         base::BindOnce(&Session::Run, base::Unretained(this),
                        base::SingleThreadTaskRunner::GetCurrentDefault(),
-                       command.GetSwitchValueASCII("reb-native-console-socket"),
+                       NativeSwitchText(command, "reb-native-console-socket"),
                        command.GetSwitchValuePath("reb-native-console-token-file"), id));
   }
 
@@ -229,9 +235,19 @@ class Session final {
     // threads. One command may be in flight.
     int descriptor = -1;
     for (int attempt = 0; attempt < 40 && descriptor < 0; ++attempt) {
+      const auto directory = base::FilePath::FromUTF8Unsafe(path).DirName();
+#if BUILDFLAG(IS_WIN)
+      // Windows has no owner or mode to check here: the directory's ACL is
+      // the backend's to set.
+      if (!NativeIsPlainDirectory(directory.AsUTF8Unsafe().c_str())) {
+        ui->PostTask(FROM_HERE, base::BindOnce(&Session::Retire, base::Unretained(this)));
+        return;
+      }
+      if (NativeIsUnixSocket(path.c_str()))
+        descriptor = ConnectNativeLocalIpc(path, token, id, true);
+#else
       struct stat parent = {};
       struct stat endpoint = {};
-      const auto directory = base::FilePath(path).DirName();
       if (lstat(directory.value().c_str(), &parent) != 0 || !S_ISDIR(parent.st_mode) ||
           parent.st_uid != geteuid() || (parent.st_mode & 0777) != 0700) {
         ui->PostTask(FROM_HERE, base::BindOnce(&Session::Retire, base::Unretained(this)));
@@ -240,10 +256,15 @@ class Session final {
       if (lstat(path.c_str(), &endpoint) == 0 && S_ISSOCK(endpoint.st_mode) &&
           endpoint.st_uid == geteuid() && (endpoint.st_mode & 0777) == 0600)
         descriptor = ConnectNativeLocalIpc(path, token, id, true);
+#endif
       if (descriptor < 0)
         base::PlatformThread::Sleep(base::Milliseconds(50));
     }
+#if BUILDFLAG(IS_WIN)
+    NativeScopedSocket socket(descriptor);
+#else
     base::ScopedFD socket(descriptor);
+#endif
     if (!socket.is_valid()) {
       ui->PostTask(FROM_HERE, base::BindOnce(&Session::Retire, base::Unretained(this)));
       return;

@@ -7,11 +7,15 @@
 
 #include "build/build_config.h"
 
+#if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_WIN)
 #if BUILDFLAG(IS_POSIX)
 #include <poll.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#else
+#include "brave/components/reverse_engineering_browser/common/native_win_posix.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -207,7 +211,7 @@ bool NativeProbeSocketClient::StartFromCommandLine() {
   ScopedNativeFactoryOwner::Arm();
 
   const base::FilePath token_path = command_line.GetSwitchValuePath(kBrokerTokenFileSwitch);
-  socket_descriptor_ = ConnectNativeLocalIpc(command_line.GetSwitchValueASCII(kBrokerSocketSwitch),
+  socket_descriptor_ = ConnectNativeLocalIpc(NativeSwitchText(command_line, kBrokerSocketSwitch),
                                              token_path, session_id, true);
   if (socket_descriptor_ < 0) {
     LOG(ERROR) << "Unable to connect to native probe broker";
@@ -229,13 +233,13 @@ bool NativeProbeSocketClient::StartFromCommandLine() {
 
   browser_task_runner_ = base::SequencedTaskRunner::GetCurrentDefault();
   session_id_ = session_id;
-  wasm_budget_reset_file_ = command_line.GetSwitchValueASCII("reb-wasm-budget-reset-file");
+  wasm_budget_reset_file_ = NativeSwitchText(command_line, "reb-wasm-budget-reset-file");
   applied_wasm_budget_reset_ = 0;
-  js_invocation_sites_file_ = command_line.GetSwitchValueASCII("reb-js-invocation-sites");
+  js_invocation_sites_file_ = NativeSwitchText(command_line, "reb-js-invocation-sites");
   js_invocation_generation_file_ =
       js_invocation_sites_file_.empty()
           ? std::string()
-          : command_line.GetSwitchValueASCII("reb-js-invocation-sites-generation");
+          : NativeSwitchText(command_line, "reb-js-invocation-sites-generation");
   applied_js_invocation_generation_ = 0;
   // Every drop records its category, but a gap can be built before that store
   // is visible; the session's lowest admitted category covers that window.
@@ -665,7 +669,7 @@ void NativeProbeSocketClient::PollJsInvocationSites() {
   // reaches the session as a refused revision and its gap. The file has no
   // size limit; the session parses it off the browser sequence.
   std::string json;
-  if (!base::ReadFileToString(base::FilePath(js_invocation_sites_file_), &json)) {
+  if (!base::ReadFileToString(base::FilePath::FromUTF8Unsafe(js_invocation_sites_file_), &json)) {
     json.clear();
   }
   browser_task_runner_->PostTask(FROM_HERE,

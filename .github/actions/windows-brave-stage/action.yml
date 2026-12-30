@@ -1,0 +1,120 @@
+name: Windows Brave build stage
+description: >-
+  Builds until the time limit and saves the tree for the next stage, or packages
+  the finished browser.
+inputs:
+  stage:
+    description: Number of this stage, from 1
+    required: true
+outputs:
+  finished:
+    description: "true once the browser is packaged and uploaded"
+    value: ${{ steps.build.outputs.finished }}
+runs:
+  using: composite
+  steps:
+    # A job ends after six hours. The rest after the deadline saves the tree.
+    - shell: pwsh
+      run: |
+        $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        "BUILD_DEADLINE=$($now + 270 * 60)" >> $env:GITHUB_ENV
+
+    - uses: actions/setup-node@v6
+      with:
+        node-version: 24
+
+    - name: Prepare the runner
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock /v AllowDevelopmentWithoutDevLicense /t REG_DWORD /d 1 /f
+        reg add HKLM\SYSTEM\CurrentControlSet\Control\FileSystem /v LongPathsEnabled /t REG_DWORD /d 1 /f
+        # Preinstalled tools this build does not use; the runner is discarded.
+        $unused = 'C:\hostedtoolcache\windows\CodeQL', 'C:\hostedtoolcache\windows\Java_Temurin-Hotspot_jdk',
+          'C:\hostedtoolcache\windows\go', 'C:\hostedtoolcache\windows\PyPy', 'C:\hostedtoolcache\windows\Ruby',
+          'C:\ghcup', 'C:\Miniconda', "$env:ANDROID_HOME"
+        foreach ($folder in $unused) {
+          if ($folder -and (Test-Path $folder)) { cmd /c rmdir /s /q "$folder" }
+        }
+        Add-MpPreference -ExclusionPath C:\b -ErrorAction SilentlyContinue
+        Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
+        # The tree stays at C:\b in every stage, because build outputs name it.
+        # The saved tree goes to another drive when that one has more room.
+        $drive = Get-PSDrive -PSProvider FileSystem | Sort-Object Free -Descending | Select-Object -First 1
+        "ARCHIVES=$($drive.Name):\reb-archive" >> $env:GITHUB_ENV
+
+    - name: Install the Windows SDK
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $installer = "$env:RUNNER_TEMP\winsdksetup.exe"
+        Invoke-WebRequest -Uri 'https://download.microsoft.com/download/38ab8f6d-3676-4860-ae84-3361308b9d7f/KIT_BUNDLE_WINDOWSSDK_MEDIACREATION/winsdksetup.exe' -OutFile $installer
+        if ((Get-AuthenticodeSignature $installer).SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+          throw 'The SDK installer is not signed by Microsoft.'
+        }
+        $arguments = '/features OptionId.DesktopCPPx64 OptionId.DesktopCPPx86 OptionId.WindowsDesktopDebuggers OptionId.UWPCPP OptionId.SigningTools /q /norestart /ceip off'
+        $process = Start-Process -FilePath $installer -ArgumentList $arguments -PassThru -Wait
+        if ($process.ExitCode -notin 0, 3010) { throw "SDK setup failed with $($process.ExitCode)" }
+
+    - name: Sync the pinned sources
+      if: inputs.stage == '1'
+      shell: pwsh
+      run: |
+        ./scripts/windows/build-brave.ps1 -Root C:\b -Step Sync -MinimumFreeGB 0
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+    - name: Fetch the previous stage's tree
+      if: inputs.stage != '1'
+      uses: actions/download-artifact@v8
+      with:
+        name: brave-tree
+        path: ${{ env.ARCHIVES }}
+
+    - name: Restore the tree
+      if: inputs.stage != '1'
+      shell: pwsh
+      run: |
+        python scripts/windows/build-brave-stage.py restore "$env:ARCHIVES\tree.7z" C:\b
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        Remove-Item "$env:ARCHIVES\tree.7z"
+
+    - name: Build until the time limit
+      id: build
+      shell: pwsh
+      run: |
+        ./scripts/windows/build-brave.ps1 -Root C:\b -Step Build -Deadline $env:BUILD_DEADLINE -MinimumFreeGB 0
+        $result = $LASTEXITCODE
+        Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
+        if ($result -eq 124) { 'finished=false' >> $env:GITHUB_OUTPUT; exit 0 }
+        if ($result) { exit $result }
+        ./scripts/windows/build-brave.ps1 -Root C:\b -Step Package -Destination C:\reb-dist\browser
+        & 'C:\Program Files\7-Zip\7z.exe' a -tzip -mx=5 -bso0 -bsp0 "$env:ARCHIVES\reverse-engineering-browser-windows-x64.zip" C:\reb-dist\browser
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        'finished=true' >> $env:GITHUB_OUTPUT
+
+    - name: Upload the browser
+      if: steps.build.outputs.finished == 'true'
+      uses: actions/upload-artifact@v7
+      with:
+        name: reverse-engineering-browser-windows-x64
+        path: ${{ env.ARCHIVES }}\reverse-engineering-browser-windows-x64.zip
+        compression-level: 0
+        if-no-files-found: error
+
+    - name: Save the tree
+      if: steps.build.outputs.finished == 'false'
+      shell: pwsh
+      run: |
+        python scripts/windows/build-brave-stage.py save C:\b "$env:ARCHIVES\tree.7z"
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+    - name: Upload the tree
+      if: steps.build.outputs.finished == 'false'
+      uses: actions/upload-artifact@v7
+      with:
+        name: brave-tree
+        path: ${{ env.ARCHIVES }}\tree.7z
+        compression-level: 0
+        retention-days: 2
+        overwrite: true
+        if-no-files-found: error

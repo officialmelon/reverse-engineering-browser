@@ -31,8 +31,15 @@
 #include <linux/futex.h>
 #include <sys/syscall.h>
 #endif
+#if defined(_WIN32)
+// The C++ library only: MSVC's steady_clock is QueryPerformanceCounter, the
+// clock of base::TimeTicks.
+#include <chrono>
+#include <thread>
+#else
 #include <time.h>
 #include <unistd.h>
+#endif
 
 // Chromium treats raw pointer arithmetic as an error in brave/. The ring is a
 // mapped file, so its few offsets are bounded by `capacity` and checked once in
@@ -183,7 +190,11 @@ static_assert(offsetof(RingHeader, reserved_e) == 204);
 // CLOCK_UPTIME_RAW on macOS and CLOCK_MONOTONIC on Linux. The heartbeat and
 // every wait deadline use it, so a producer and the recorder agree on its age.
 [[nodiscard]] inline std::uint64_t RingClockNs() noexcept {
-#if defined(__APPLE__)
+#if defined(_WIN32)
+  return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                        std::chrono::steady_clock::now().time_since_epoch())
+                                        .count());
+#elif defined(__APPLE__)
   return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 #else
   timespec now{};
@@ -223,6 +234,11 @@ inline void WaitOnRingWord(std::atomic<std::uint32_t>* word,
   relative.tv_sec = static_cast<time_t>(timeout_ns / 1'000'000'000U);
   relative.tv_nsec = static_cast<long>(timeout_ns % 1'000'000'000U);
   static_cast<void>(syscall(SYS_futex, word, FUTEX_WAIT, expected, &relative, nullptr, 0));
+#elif defined(_WIN32)
+  // WaitOnAddress does not wake across processes: sleep a short slice and let
+  // the caller recheck (docs/development/windows-ipc.md).
+  static_cast<void>(timeout_ns);
+  std::this_thread::sleep_for(std::chrono::milliseconds(1));
 #else
   // No shared wait on this platform: sleep a slice and let the caller recheck.
   timespec relative{0, 200'000};

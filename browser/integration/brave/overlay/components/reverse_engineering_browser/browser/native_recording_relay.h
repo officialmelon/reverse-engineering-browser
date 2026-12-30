@@ -12,7 +12,7 @@
 
 #include "base/files/file.h"
 #include "base/files/file_path.h"
-#include "base/files/scoped_file.h"
+#include "base/files/platform_file.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/synchronization/lock.h"
 #include "base/task/sequenced_task_runner.h"
@@ -114,7 +114,7 @@ class NativeRecordingRelay final {
   // block. Called after every increase of one of them.
   void PublishStatusLocked() EXCLUSIVE_LOCKS_REQUIRED(lock_);
   [[nodiscard]] bool ReceiveReplyLocked(recording::RecorderReply& reply,
-                                        std::vector<base::ScopedFD>& descriptors,
+                                        std::vector<base::ScopedPlatformFile>& descriptors,
                                         int timeout_ms) EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
   mutable base::Lock lock_;

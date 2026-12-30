@@ -7,11 +7,15 @@
 
 #include "build/build_config.h"
 
+#if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_WIN)
 #if BUILDFLAG(IS_POSIX)
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#else
+#include "brave/components/reverse_engineering_browser/common/native_win_posix.h"
+#endif
 
 #include <algorithm>
 #include <cerrno>
@@ -24,7 +28,11 @@
 #include "base/files/important_file_writer.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
+#if BUILDFLAG(IS_WIN)
+#include "base/win/scoped_handle.h"
+#else
 #include "base/posix/unix_domain_socket.h"
+#endif
 #include "base/task/thread_pool.h"
 #include "brave/components/reverse_engineering_browser/browser/native_local_ipc_client.h"
 
@@ -73,11 +81,12 @@ bool NativeRecordingRelay::StartSession(const std::uint64_t session_id) {
                << kBrokerTokenFileSwitch;
     return false;
   }
-  socket_path_ = command_line.GetSwitchValueASCII(kRecorderSocketSwitch);
+  socket_path_ = NativeSwitchText(command_line, kRecorderSocketSwitch);
   token_path_ = command_line.GetSwitchValuePath(kBrokerTokenFileSwitch);
   session_id_ = session_id;
   no_attempt_before_ = base::TimeTicks();
-  status_path_ = base::FilePath(socket_path_ + recording::kBrowserStatusFileSuffix);
+  status_path_ =
+      base::FilePath::FromUTF8Unsafe(socket_path_ + recording::kBrowserStatusFileSuffix);
   status_runner_ = base::ThreadPool::CreateSequencedTaskRunner(
       {base::MayBlock(), base::TaskShutdownBehavior::BLOCK_SHUTDOWN});
   active_ = true;
@@ -113,7 +122,7 @@ bool NativeRecordingRelay::AnnounceProcess(const std::uint64_t owner,
   request.owner = owner;
   request.process_id = process_id;
   recording::RecorderReply reply;
-  std::vector<base::ScopedFD> descriptors;
+  std::vector<base::ScopedPlatformFile> descriptors;
   if (SendRequestLocked(request, /*wait=*/true) != SendResult::kSent ||
       !ReceiveReplyLocked(reply, descriptors, kReplyTimeoutMs) ||
       !recording::ReplyIsWhole(reply, descriptors.size()) || reply.ring_count != 0) {
@@ -154,7 +163,7 @@ NativeRecordingRelay::Grant NativeRecordingRelay::GrantRings(const std::uint64_t
   request.main_rings = main_rings;
   request.worker_rings = worker_rings;
   recording::RecorderReply reply;
-  std::vector<base::ScopedFD> descriptors;
+  std::vector<base::ScopedPlatformFile> descriptors;
   if (SendRequestLocked(request, /*wait=*/true) != SendResult::kSent ||
       !ReceiveReplyLocked(reply, descriptors, kReplyTimeoutMs) ||
       !recording::ReplyIsWhole(reply, descriptors.size())) {
@@ -166,7 +175,7 @@ NativeRecordingRelay::Grant NativeRecordingRelay::GrantRings(const std::uint64_t
     return grant;
   }
   grant.status = reply.status;
-  for (base::ScopedFD& descriptor : descriptors) {
+  for (base::ScopedPlatformFile& descriptor : descriptors) {
     grant.rings.emplace_back(std::move(descriptor));
   }
   ++counters_.grants;
@@ -293,7 +302,7 @@ NativeRecordingRelay::SendResult NativeRecordingRelay::SendRequestLocked(
 }
 
 bool NativeRecordingRelay::ReceiveReplyLocked(recording::RecorderReply& reply,
-                                              std::vector<base::ScopedFD>& descriptors,
+                                              std::vector<base::ScopedPlatformFile>& descriptors,
                                               const int timeout_ms) {
   pollfd wait{descriptor_, POLLIN, 0};
   int ready = 0;
@@ -303,6 +312,37 @@ bool NativeRecordingRelay::ReceiveReplyLocked(recording::RecorderReply& reply,
   if (ready <= 0) {
     return false;
   }
+#if BUILDFLAG(IS_WIN)
+  // The reply is followed by one 8-byte handle value per ring, each already
+  // duplicated into this process (docs/development/windows-ipc.md).
+  const auto read_whole = [this, timeout_ms](base::span<uint8_t> bytes) {
+    while (!bytes.empty()) {
+      pollfd more{descriptor_, POLLIN, 0};
+      if (poll(&more, 1, timeout_ms) <= 0) {
+        return false;
+      }
+      const ssize_t count = recv(descriptor_, bytes.data(), bytes.size(), 0);
+      if (count <= 0) {
+        return false;
+      }
+      bytes = bytes.subspan(static_cast<std::size_t>(count));
+    }
+    return true;
+  };
+  if (!read_whole(base::byte_span_from_ref(reply)) ||
+      reply.ring_count > recording::kMaxRingsPerGrant) {
+    return false;
+  }
+  for (std::uint32_t index = 0; index < reply.ring_count; ++index) {
+    std::uint64_t value = 0;
+    if (!read_whole(base::byte_span_from_ref(value))) {
+      return false;
+    }
+    descriptors.emplace_back(
+        reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(value)));
+  }
+  return true;
+#else
   // The descriptors arrive with the first byte of the reply; the reply is far
   // below the socket buffer and the recorder sends it in one message.
   base::span<uint8_t> bytes = base::byte_span_from_ref(reply);
@@ -324,6 +364,7 @@ bool NativeRecordingRelay::ReceiveReplyLocked(recording::RecorderReply& reply,
     received += static_cast<std::size_t>(count);
   }
   return true;
+#endif
 }
 
 }  // namespace reb

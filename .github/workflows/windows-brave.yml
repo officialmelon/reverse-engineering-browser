@@ -1,0 +1,379 @@
+name: Windows x64 Brave
+
+# Compiles the pinned, instrumented Brave. A full build outlasts one job, so
+# stages hand the tree on; the stages after the finishing one are skipped.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, windows-x64-port]
+    paths:
+      - browser/**
+      - scripts/windows/build-brave*
+      - .github/workflows/windows-brave.yml
+      - .github/actions/windows-brave-stage/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-brave-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preflight:
+    name: Patches apply to the pins
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 30
+    steps:
+      - name: Keep upstream line endings and long paths
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v7
+      - name: Apply the overlay and every patch
+        run: python scripts/windows/build-brave-preflight.py --repository . --work C:\pf
+      - name: A saved tree comes back with its junctions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force C:\t\real, C:\t\x | Out-Null
+          Set-Content C:\t\real\file kept
+          New-Item -ItemType Junction -Path C:\t\x\junction -Target C:\t\real | Out-Null
+          python scripts/windows/build-brave-stage.py save C:\t C:\t.7z
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmd /c rmdir /s /q C:\t
+          python scripts/windows/build-brave-stage.py restore C:\t.7z C:\t
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-Content C:\t\x\junction\file) -ne 'kept') { throw 'The junction was lost.' }
+          if ((Get-Item C:\t\x\junction).LinkType -ne 'Junction') { throw 'The junction was copied.' }
+
+  stage-1:
+    name: Build stage 1
+    needs: preflight
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 360
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+    steps:
+      - name: Keep upstream line endings and long paths
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v7
+      - id: stage
+        uses: ./.github/actions/windows-brave-stage
+        with:
+          stage: 1
+
+  stage-2:
+    name: Build stage 2
+    needs: stage-1
+    if: needs.stage-1.outputs.finished == 'false'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 360
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+    steps:
+      - name: Keep upstream line endings and long paths
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v7
+      - id: stage
+        uses: ./.github/actions/windows-brave-stage
+        with:
+          stage: 2
+
+  stage-3:
+    name: Build stage 3
+    needs: stage-2
+    if: needs.stage-2.outputs.finished == 'false'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 360
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+    steps:
+      - name: Keep upstream line endings and long paths
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v7
+      - id: stage
+        uses: ./.github/actions/windows-brave-stage
+        with:
+          stage: 3
+
+  stage-4:
+    name: Build stage 4
+    needs: stage-3
+    if: needs.stage-3.outputs.finished == 'false'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 360
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+    steps:
+      - name: Keep upstream line endings and long paths
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v7
+      - id: stage
+        uses: ./.github/actions/windows-brave-stage
+        with:
+          stage: 4
+
+  stage-5:
+    name: Build stage 5
+    needs: stage-4
+    if: needs.stage-4.outputs.finished == 'false'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 360
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+    steps:
+      - name: Keep upstream line endings and long paths
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v7
+      - id: stage
+        uses: ./.github/actions/windows-brave-stage
+        with:
+          stage: 5
+
+  stage-6:
+    name: Build stage 6
+    needs: stage-5
+    if: needs.stage-5.outputs.finished == 'false'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 360
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+    steps:
+      - name: Keep upstream line endings and long paths
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v7
+      - id: stage
+        uses: ./.github/actions/windows-brave-stage
+        with:
+          stage: 6
+
+  stage-7:
+    name: Build stage 7
+    needs: stage-6
+    if: needs.stage-6.outputs.finished == 'false'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 360
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+    steps:
+      - name: Keep upstream line endings and long paths
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v7
+      - id: stage
+        uses: ./.github/actions/windows-brave-stage
+        with:
+          stage: 7
+
+  stage-8:
+    name: Build stage 8
+    needs: stage-7
+    if: needs.stage-7.outputs.finished == 'false'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 360
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+    steps:
+      - name: Keep upstream line endings and long paths
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v7
+      - id: stage
+        uses: ./.github/actions/windows-brave-stage
+        with:
+          stage: 8
+
+  stage-9:
+    name: Build stage 9
+    needs: stage-8
+    if: needs.stage-8.outputs.finished == 'false'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 360
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+    steps:
+      - name: Keep upstream line endings and long paths
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v7
+      - id: stage
+        uses: ./.github/actions/windows-brave-stage
+        with:
+          stage: 9
+
+  stage-10:
+    name: Build stage 10
+    needs: stage-9
+    if: needs.stage-9.outputs.finished == 'false'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 360
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+    steps:
+      - name: Keep upstream line endings and long paths
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v7
+      - id: stage
+        uses: ./.github/actions/windows-brave-stage
+        with:
+          stage: 10
+
+  stage-11:
+    name: Build stage 11
+    needs: stage-10
+    if: needs.stage-10.outputs.finished == 'false'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 360
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+    steps:
+      - name: Keep upstream line endings and long paths
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v7
+      - id: stage
+        uses: ./.github/actions/windows-brave-stage
+        with:
+          stage: 11
+
+  stage-12:
+    name: Build stage 12
+    needs: stage-11
+    if: needs.stage-11.outputs.finished == 'false'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 360
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+    steps:
+      - name: Keep upstream line endings and long paths
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v7
+      - id: stage
+        uses: ./.github/actions/windows-brave-stage
+        with:
+          stage: 12
+
+  stage-13:
+    name: Build stage 13
+    needs: stage-12
+    if: needs.stage-12.outputs.finished == 'false'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 360
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+    steps:
+      - name: Keep upstream line endings and long paths
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v7
+      - id: stage
+        uses: ./.github/actions/windows-brave-stage
+        with:
+          stage: 13
+
+  stage-14:
+    name: Build stage 14
+    needs: stage-13
+    if: needs.stage-13.outputs.finished == 'false'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 360
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+    steps:
+      - name: Keep upstream line endings and long paths
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v7
+      - id: stage
+        uses: ./.github/actions/windows-brave-stage
+        with:
+          stage: 14
+
+  stage-15:
+    name: Build stage 15
+    needs: stage-14
+    if: needs.stage-14.outputs.finished == 'false'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 360
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+    steps:
+      - name: Keep upstream line endings and long paths
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v7
+      - id: stage
+        uses: ./.github/actions/windows-brave-stage
+        with:
+          stage: 15
+
+  stage-16:
+    name: Build stage 16
+    needs: stage-15
+    if: needs.stage-15.outputs.finished == 'false'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 360
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+    steps:
+      - name: Keep upstream line endings and long paths
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v7
+      - id: stage
+        uses: ./.github/actions/windows-brave-stage
+        with:
+          stage: 16
+
+  result:
+    name: Browser was built
+    needs: [stage-1, stage-2, stage-3, stage-4, stage-5, stage-6, stage-7, stage-8, stage-9, stage-10, stage-11, stage-12, stage-13, stage-14, stage-15, stage-16]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a finished stage
+        env:
+          FINISHED: ${{ contains(needs.*.outputs.finished, 'true') }}
+        run: test "$FINISHED" = true

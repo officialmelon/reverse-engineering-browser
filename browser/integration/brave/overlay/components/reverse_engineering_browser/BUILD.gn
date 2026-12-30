@@ -397,6 +397,18 @@ source_set("browser") {
     "//services/network/public/mojom",
     "//url",
   ]
+
+  # Local IPC over Winsock AF_UNIX (docs/development/windows-ipc.md).
+  if (is_win) {
+    sources += [
+      "common/native_win_posix.cc",
+      "common/native_win_posix.h",
+    ]
+    libs = [
+      "advapi32.lib",
+      "ws2_32.lib",
+    ]
+  }
 }
 
 # Requires the pinned Chromium JSON implementation; never covered by the

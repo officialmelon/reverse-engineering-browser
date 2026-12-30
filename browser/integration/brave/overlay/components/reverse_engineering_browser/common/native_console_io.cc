@@ -5,8 +5,14 @@
 
 #include "native_console_io.h"
 
+// The host tools build this file over compat/windows, which defines
+// REB_WIN_COMPAT; Chromium on Windows uses the browser's own calls.
+#if defined(_WIN32) && !defined(REB_WIN_COMPAT)
+#include "brave/components/reverse_engineering_browser/common/native_win_posix.h"
+#else
 #include <poll.h>
 #include <sys/socket.h>
+#endif
 
 #include <algorithm>
 #include <cerrno>
@@ -116,8 +122,12 @@ bool NativeConsoleWrite(int socket,
 
 void NativeConsoleWidenBuffers(int socket) noexcept {
   constexpr int kBytes = 1024 * 1024;
+#if defined(_WIN32) && !defined(REB_WIN_COMPAT)
+  NativeSetSocketBuffers(socket, kBytes, kBytes);
+#else
   static_cast<void>(setsockopt(socket, SOL_SOCKET, SO_SNDBUF, &kBytes, sizeof(kBytes)));
   static_cast<void>(setsockopt(socket, SOL_SOCKET, SO_RCVBUF, &kBytes, sizeof(kBytes)));
+#endif
 }
 
 bool NativeConsoleReadPayload(int socket,

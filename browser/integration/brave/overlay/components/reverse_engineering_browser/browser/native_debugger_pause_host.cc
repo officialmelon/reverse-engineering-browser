@@ -5,10 +5,16 @@
 
 #include "brave/components/reverse_engineering_browser/browser/native_debugger_pause_host.h"
 
+#include "build/build_config.h"
+
+#if BUILDFLAG(IS_WIN)
+#include "brave/components/reverse_engineering_browser/common/native_win_posix.h"
+#else
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -29,7 +35,9 @@
 #include "base/json/json_reader.h"
 #include "base/memory/raw_ref.h"
 #include "base/no_destructor.h"
+#if BUILDFLAG(IS_POSIX)
 #include "base/posix/eintr_wrapper.h"
+#endif
 #include "base/strings/string_number_conversions.h"
 #include "base/synchronization/waitable_event.h"
 #include "base/task/sequenced_task_runner.h"
@@ -68,7 +76,7 @@ namespace {
 using Deadline = std::chrono::steady_clock::time_point;
 
 std::string SocketPath() {
-  return base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(kNativeDebuggerPauseSwitch);
+  return NativeSwitchText(*base::CommandLine::ForCurrentProcess(), kNativeDebuggerPauseSwitch);
 }
 
 // The state of a browser with nothing authorized, and of one whose
@@ -632,6 +640,8 @@ bool SameUser(const int socket) {
   uid_t uid = 0;
   gid_t gid = 0;
   return getpeereid(socket, &uid, &gid) == 0 && uid == getuid();
+#elif BUILDFLAG(IS_WIN)
+  return NativeSameUser(socket);
 #else
   return false;
 #endif
@@ -641,10 +651,16 @@ bool SameUser(const int socket) {
 // deadlines are stamped at that moment, whenever its turn comes: a command that
 // waited would otherwise have a full two seconds from its turn, while the client
 // gave up long before.
-struct Request {
-  explicit Request(base::ScopedFD accepted) : connection(std::move(accepted)) {}
+#if BUILDFLAG(IS_WIN)
+using ScopedConnection = NativeScopedSocket;
+#else
+using ScopedConnection = base::ScopedFD;
+#endif
 
-  base::ScopedFD connection;
+struct Request {
+  explicit Request(ScopedConnection accepted) : connection(std::move(accepted)) {}
+
+  ScopedConnection connection;
   Deadline deadline =
       std::chrono::steady_clock::now() + std::chrono::milliseconds(kNativeDebuggerPauseReplyMs);
   base::TimeTicks execute_before =
@@ -710,7 +726,7 @@ void ServeRequest(Request request) {
 // connection past that is closed with nothing of it read.
 constexpr int kMostRequests = 32;
 
-void Listen(base::ScopedFD listener) {
+void Listen(ScopedConnection listener) {
   base::PlatformThread::SetName("reb-native-debugger");
   static constexpr base::TaskTraits kWaits = {base::MayBlock(), base::WithBaseSyncPrimitives(),
                                               base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN};
@@ -719,10 +735,20 @@ void Listen(base::ScopedFD listener) {
   const auto commands = base::ThreadPool::CreateSequencedTaskRunner(kWaits);
   static std::atomic<int> waiting{0};
   while (true) {
+#if BUILDFLAG(IS_WIN)
+    Request request(ScopedConnection(accept(listener.get(), nullptr, nullptr)));
+#else
     Request request(base::ScopedFD(HANDLE_EINTR(accept(listener.get(), nullptr, nullptr))));
+#endif
     if (!request.connection.is_valid()) {
       return;
     }
+#if BUILDFLAG(IS_WIN)
+    // Deadlines rest on poll(), so no read or write may block by itself.
+    if (fcntl(request.connection.get(), F_SETFL, O_NONBLOCK) != 0) {
+      continue;
+    }
+#endif
     if (waiting.load() >= kMostRequests || !ReadRequest(request)) {
       continue;
     }
@@ -766,6 +792,16 @@ void StartNativeDebuggerPauseHost() {
   const std::string path = SocketPath();
   // Only a socket this user already owns is replaced. The switch names a
   // path; it does not license deleting whatever is there.
+#if BUILDFLAG(IS_WIN)
+  if (NativeIsUnixSocket(path.c_str()) && !NativeRemoveFile(path.c_str())) {
+    return;
+  }
+  // The socket appears under its name only once it listens.
+  std::string bound = path;
+  bound.back() = bound.back() == '~' ? '_' : '~';
+  NativeRemoveFile(bound.c_str());
+#else
+  const std::string& bound = path;
   struct stat existing = {};
   if (lstat(path.c_str(), &existing) == 0) {
     if (!S_ISSOCK(existing.st_mode) || existing.st_uid != geteuid()) {
@@ -775,13 +811,14 @@ void StartNativeDebuggerPauseHost() {
       return;
     }
   }
-  base::ScopedFD listener(socket(AF_UNIX, SOCK_STREAM, 0));
+#endif
+  ScopedConnection listener(socket(AF_UNIX, SOCK_STREAM, 0));
   if (!listener.is_valid()) {
     return;
   }
   sockaddr_un address{};
   address.sun_family = AF_UNIX;
-  std::copy(path.begin(), path.end(), address.sun_path);
+  std::copy(bound.begin(), bound.end(), address.sun_path);
   if (bind(listener.get(), reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 ||
       listen(listener.get(), kMostRequests) != 0) {
     return;
@@ -791,9 +828,15 @@ void StartNativeDebuggerPauseHost() {
   // switch names is the backend's own, created 0700, so no other user can
   // reach the socket in between; the backend then refuses a socket that is
   // not 0600.
+#if BUILDFLAG(IS_WIN)
+  if (!NativePublishFile(bound.c_str(), path.c_str())) {
+    return;
+  }
+#else
   if (chmod(path.c_str(), S_IRUSR | S_IWUSR) != 0) {
     return;
   }
+#endif
   // A dedicated thread: this one blocks in accept for the whole session, so
   // it must not be a shared pool thread.
   base::ThreadPool::CreateSingleThreadTaskRunner({base::MayBlock(), base::WithBaseSyncPrimitives(),

@@ -7,12 +7,16 @@
 
 #include "build/build_config.h"
 
+#if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_WIN)
 #if BUILDFLAG(IS_POSIX)
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+#else
+#include "brave/components/reverse_engineering_browser/common/native_win_posix.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -39,6 +43,16 @@ int HexValue(const char value) noexcept {
   return -1;
 }
 
+bool ParseToken(std::string encoded, NativeProbeLocalIpcToken& token);
+
+#if BUILDFLAG(IS_WIN)
+bool LoadToken(const base::FilePath& path, NativeProbeLocalIpcToken& token) {
+  std::array<char, kNativeProbeLocalIpcTokenSize * 2 + 2> buffer{};
+  const ssize_t size = NativeReadPlainFile(path.value().c_str(), buffer.data(), buffer.size());
+  return size >= 0 &&
+         ParseToken(std::string(buffer.data(), static_cast<std::size_t>(size)), token);
+}
+#else
 bool LoadToken(const base::FilePath& path, NativeProbeLocalIpcToken& token) {
   const int descriptor = open(path.value().c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
   if (descriptor < 0) {
@@ -72,7 +86,11 @@ bool LoadToken(const base::FilePath& path, NativeProbeLocalIpcToken& token) {
   if (close(descriptor) != 0) {
     return false;
   }
-  std::string encoded(buffer.data(), size);
+  return ParseToken(std::string(buffer.data(), size), token);
+}
+#endif
+
+bool ParseToken(std::string encoded, NativeProbeLocalIpcToken& token) {
   if (!encoded.empty() && encoded.back() == '\n') {
     encoded.pop_back();
   }
