@@ -9,14 +9,12 @@ use super::{
         Status, VERSION, operation, silence_sigpipe, write_all,
     },
 };
+use crate::platform::net::{UnixListener, UnixStream};
 use serde_json::{Value, json};
+#[cfg(unix)]
+use std::os::unix::io::AsRawFd;
 use std::{
     io::Read,
-    os::unix::{
-        fs::PermissionsExt,
-        io::AsRawFd,
-        net::{UnixListener, UnixStream},
-    },
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -42,10 +40,15 @@ pub struct Peer {
 impl Peer {
     pub fn spawn(engine: Engine) -> std::io::Result<Self> {
         let directory = tempfile::tempdir()?;
-        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
+        #[cfg(unix)]
+        std::fs::set_permissions(
+            directory.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )?;
         let socket = directory.path().join("native-debugger.sock");
         let listener = UnixListener::bind(&socket)?;
-        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+        #[cfg(unix)]
+        std::fs::set_permissions(&socket, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
         let engine = Arc::new(Mutex::new(engine));
         let shutdown = Arc::new(AtomicBool::new(false));
         let thread_engine = Arc::clone(&engine);
@@ -275,6 +278,12 @@ fn handle_connection(mut stream: UnixStream, engine: &Mutex<Engine>) -> std::io:
     )
 }
 
+#[cfg(windows)]
+fn same_user(stream: &UnixStream) -> bool {
+    crate::platform::windows::peer_is_current_user(stream)
+}
+
+#[cfg(unix)]
 fn same_user(stream: &UnixStream) -> bool {
     peer_uid(stream) == Some(unsafe { libc::getuid() })
 }
@@ -282,6 +291,7 @@ fn same_user(stream: &UnixStream) -> bool {
 /// The same peer check the live Wasm socket makes, with the same platform
 /// split: Linux reads SO_PEERCRED, the BSDs read getpeereid, and anything
 /// else refuses rather than guessing.
+#[cfg(unix)]
 fn peer_uid(stream: &UnixStream) -> Option<libc::uid_t> {
     let fd = stream.as_raw_fd();
     #[cfg(any(target_os = "linux", target_os = "android"))]

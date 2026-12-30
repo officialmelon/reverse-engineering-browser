@@ -1,5 +1,6 @@
 //! Agent sessions: driving the capture browser, starting and ending a
 //! live session, and the connection an ended session returns to.
+#[cfg(unix)]
 use crate::support::agent::AgentFixture;
 use crate::support::{Mcp, repo_path, tool_names, tool_text};
 use serde_json::{Value, json};

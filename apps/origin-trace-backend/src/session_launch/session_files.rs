@@ -6,10 +6,7 @@ use crate::js_invocation_sites;
 use std::path::{Path, PathBuf};
 
 pub(super) fn private_directory(path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
+    crate::platform::private_dir(std::fs::DirBuilder::new().recursive(true))
         .create(path)
         .map_err(|error| format!("Cannot create {}: {error}", path.display()))
 }
@@ -29,11 +26,7 @@ pub(super) fn wasm_module_allowlist_file(
         .iter()
         .map(|digest| format!("{}\n", digest.to_ascii_lowercase()))
         .collect::<String>();
-    use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
+    crate::platform::private(std::fs::OpenOptions::new().create_new(true).write(true))
         .open(&path)
         .and_then(|mut file| {
             use std::io::Write;

@@ -1,6 +1,7 @@
 //! Files that changed after they were indexed. An index and a digest that was
 //! taken once say something about the files as they were then; an answer is
 //! about the files as they are now.
+use crate::platform::FileAt as _;
 use super::{
     files::{Disk, StreamSpec},
     reader::looped,
@@ -17,7 +18,6 @@ use crate::recording_stream::{
 };
 use std::{
     fs::{self, File, OpenOptions},
-    os::unix::fs::FileExt,
     path::Path,
     sync::Arc,
     time::Duration,

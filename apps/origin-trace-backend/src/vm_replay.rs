@@ -26,7 +26,6 @@ use serde_json::{Value, json};
 use std::{
     fs::{File, OpenOptions},
     io::Read,
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -42,11 +41,7 @@ const MOST_REPORT: u64 = 16 << 20;
 /// Opens a file of a replay's folder. The program that wrote it ran recorded code,
 /// so a link or a pipe in its place is not followed.
 fn open_file(path: &Path) -> std::io::Result<File> {
-    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(flags)
-        .open(path)?;
+    let file = crate::platform::open_nofollow(OpenOptions::new().read(true), path)?;
     if !file.metadata()?.is_file() {
         return Err(std::io::Error::other("not a regular file"));
     }

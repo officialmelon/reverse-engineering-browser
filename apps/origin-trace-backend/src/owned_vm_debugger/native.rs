@@ -101,6 +101,8 @@ struct CapturedDiagnostics {
 struct ProcessChild {
     child: Child,
     group: i32,
+    #[cfg(windows)]
+    job: crate::platform::windows::Group,
     pipe: Arc<Mutex<Pipe>>,
     diagnostics: Arc<StdMutex<CapturedDiagnostics>>,
     stderr: JoinHandle<()>,
@@ -184,6 +186,8 @@ impl Factory for ProcessFactory {
         }
         let mut child = command.spawn().map_err(|_| dependency())?;
         let group = i32::try_from(child.id().ok_or_else(dependency)?).map_err(|_| dependency())?;
+        #[cfg(windows)]
+        let job = crate::platform::windows::Group::attach(group as u32);
         let input = child.stdin.take().ok_or_else(dependency)?;
         let output = child.stdout.take().ok_or_else(dependency)?;
         let mut stderr = child.stderr.take().ok_or_else(dependency)?;
@@ -211,6 +215,8 @@ impl Factory for ProcessFactory {
             Box::new(ProcessChild {
                 child,
                 group,
+                #[cfg(windows)]
+                job,
                 pipe: Arc::new(Mutex::new(Pipe { input, output })),
                 diagnostics,
                 stderr: task,
@@ -231,9 +237,12 @@ fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
             && a.ctime() == b.ctime()
             && a.ctime_nsec() == b.ctime_nsec()
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        a.len() == b.len() && a.modified().ok() == b.modified().ok()
+        use std::os::windows::fs::MetadataExt;
+        a.len() == b.len()
+            && a.creation_time() == b.creation_time()
+            && a.last_write_time() == b.last_write_time()
     }
 }
 
@@ -296,6 +305,8 @@ impl NativeChild for ProcessChild {
             unsafe {
                 libc::kill(-self.group, libc::SIGKILL);
             }
+            #[cfg(windows)]
+            self.job.kill();
             let _ = self.child.start_kill();
             tokio::time::timeout(EXCHANGE_TIMEOUT, self.child.wait())
                 .await
@@ -332,6 +343,8 @@ impl Drop for ProcessChild {
                 libc::kill(-self.group, libc::SIGKILL);
             }
         }
+        #[cfg(windows)]
+        self.job.kill();
         self.stderr.abort();
     }
 }

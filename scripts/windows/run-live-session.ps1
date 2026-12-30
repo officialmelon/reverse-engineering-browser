@@ -163,6 +163,8 @@ try {
     if ($content -eq '1' -and (Test-Mask 1280) -ne '1') { Stop-Session 2 'REB_CAPTURE_REQUEST_CONTENT requires mask bits 1280.' }
     if ($recording -and -not (Test-Path -LiteralPath $recorder)) { Stop-Session 1 "Missing program: $recorder" }
 
+    if (Get-Setting REB_BRAVE_COMPONENTS) { Stop-Session 2 'Shields filter lists are not supported on Windows yet. Leave out REB_BRAVE_COMPONENTS.' }
+
     $duration = Get-Setting REB_CAPTURE_DURATION_SECONDS '2147483647'
     if ($duration -notmatch '^[1-9][0-9]{0,9}$') { Stop-Session 2 'REB_CAPTURE_DURATION_SECONDS must be a positive whole number.' }
 
@@ -257,12 +259,15 @@ try {
 
     $endpointFile = "$session\research-ui.endpoint"
     $activeEndpoint = Get-Setting REB_ACTIVE_ENDPOINT_FILE "$env:USERPROFILE\.config\origin-trace\reb-api.endpoint"
+    $collectionStore = Get-Setting REB_API_COLLECTION_STORE "$storeRoot\api-collection-v1.json"
+    $analystStore = Get-Setting REB_LOCAL_ANALYST_STORE "$storeRoot\local-analyst-workspace-v1.json"
+    $siteStore = Get-Setting REB_JS_INVOCATION_SITE_STORE "$storeRoot\js-invocation-sites-v1.json"
     $uiArguments = @('--host', '127.0.0.1', '--port', '0', '--endpoint-file', $endpointFile,
         '--active-endpoint-file', $activeEndpoint,
         '--store', $store, '--trace-store', $trace, '--signal-store', $signals, '--artifacts', $artifacts,
-        '--api-collection', (Get-Setting REB_API_COLLECTION_STORE "$storeRoot\api-collection-v1.json"),
-        '--local-analyst', (Get-Setting REB_LOCAL_ANALYST_STORE "$storeRoot\local-analyst-workspace-v1.json"),
-        '--js-invocation-site-store', (Get-Setting REB_JS_INVOCATION_SITE_STORE "$storeRoot\js-invocation-sites-v1.json"),
+        '--api-collection', $collectionStore,
+        '--local-analyst', $analystStore,
+        '--js-invocation-site-store', $siteStore,
         '--decoder', $decoder, '--socket', $socketPath, '--artifact-socket', $artifactSocket,
         '--capture-session-id', "$sessionId", '--broker-pid', "$($brokerProcess.Id)",
         '--brave-binary', $brave, '--brave-profile', $profilePath, '--launcher-pid', "$PID",
@@ -295,8 +300,10 @@ try {
     $endpoint = [IO.File]::ReadAllText($endpointFile).Trim()
     $uiUrl = "$endpoint/?native=1&canvas_images=$canvas&request_content=$content"
 
+    # Windows otherwise stops drawing a covered window, which an agent then
+    # cannot read or photograph.
     $braveArguments = @(
-        "--user-data-dir=$profilePath", '--disable-background-networking', '--disable-sync',
+        "--user-data-dir=$profilePath", '--disable-features=CalculateNativeWinOcclusion', '--disable-background-networking', '--disable-sync',
         '--no-default-browser-check', '--no-first-run', '--hide-crash-restore-bubble', '--disable-component-update',
         "--reb-broker-socket=$socketPath", "--reb-artifact-socket=$artifactSocket",
         "--reb-broker-token-file=$tokenPath", "--reb-session-id=$sessionId",
@@ -381,9 +388,14 @@ try {
         }
         else { Start-Process $uiUrl }
     }
-    Write-Host "Live session $sessionId is running."
+    # reb-api reads these lines, the ready line last (session_launch/stores.rs).
+    Write-Host "Names and comments: $analystStore"
+    Write-Host "Saved API collection: $collectionStore"
+    Write-Host "Saved invocation sites: $siteStore"
+    Write-Host "Browser profile folder: $profilePath"
+    Write-Host "Origin Trace live session $sessionId"
+    Write-Host "Evidence store: $store"
     Write-Host "Origin Trace: $uiUrl"
-    Write-Host "Evidence:     $session"
     Write-Host 'Close Brave (or press Ctrl+C here) to end the session.'
 
     $owner = Get-Setting REB_SESSION_OWNER_PID

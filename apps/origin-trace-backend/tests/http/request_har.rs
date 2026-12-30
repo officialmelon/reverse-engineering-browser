@@ -663,12 +663,32 @@ async fn a_redirect_of_a_service_worker_names_where_it_went() {
 
 /// The memory of the backend in megabytes.
 fn resident(server: &Server) -> u64 {
-    let output = std::process::Command::new("ps")
-        .args(["-o", "rss=", "-p", &server.child.id().to_string()])
-        .output()
-        .unwrap();
-    let kilobytes = String::from_utf8(output.stdout).unwrap();
-    kilobytes.trim().parse::<u64>().unwrap() / 1024
+    #[cfg(unix)]
+    {
+        let output = std::process::Command::new("ps")
+            .args(["-o", "rss=", "-p", &server.child.id().to_string()])
+            .output()
+            .unwrap();
+        let kilobytes = String::from_utf8(output.stdout).unwrap();
+        kilobytes.trim().parse::<u64>().unwrap() / 1024
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::ProcessStatus::{
+            GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+        };
+        // SAFETY: zeroed counters of the size given, and a handle of a
+        // child that is still held.
+        let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+        let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let process = server.child.as_raw_handle();
+        assert_ne!(
+            unsafe { GetProcessMemoryInfo(process, &mut counters, size) },
+            0
+        );
+        counters.WorkingSetSize as u64 / (1024 * 1024)
+    }
 }
 
 /// Two exports at once, each in the middle of a body of 64 MB, hold a piece of

@@ -142,6 +142,7 @@ fn saved(index: u32) -> Saved {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn the_saved_set_is_unique_private_and_exact_past_the_old_256() {
     use std::os::unix::fs::PermissionsExt;

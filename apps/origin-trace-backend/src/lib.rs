@@ -1,4 +1,5 @@
 pub mod action_guidance;
+pub mod platform;
 mod analysis_catalog;
 mod analyst;
 mod app;
@@ -61,7 +62,6 @@ mod request_tabs;
 mod result_cache;
 mod session_completeness;
 mod session_context;
-#[cfg(unix)]
 pub mod session_launch;
 mod session_summary;
 mod source_facts;

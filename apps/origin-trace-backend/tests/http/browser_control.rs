@@ -1,5 +1,6 @@
 //! Session actions and browser tools drive only this session's capture
 //! browser.
+#[cfg(unix)]
 use crate::support::broker::{FakeBroker, capture_action};
 #[cfg(unix)]
 use crate::support::program;

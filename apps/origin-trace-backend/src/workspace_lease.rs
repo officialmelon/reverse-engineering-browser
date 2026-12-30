@@ -371,22 +371,160 @@ mod unix {
 }
 #[cfg(unix)]
 pub use unix::Lease;
-#[cfg(not(unix))]
-pub struct Lease;
-#[cfg(not(unix))]
-impl Lease {
-    pub fn acquire(_: &Path) -> Result<Self> {
-        Err(Error::new(
-            503,
-            "Cooperative workspace saves require a supported local Unix filesystem",
-        )
-        .with_code(Code::DependencyUnavailable))
+#[cfg(windows)]
+pub use windows::Lease;
+
+/// The same transaction on Windows. The parent directory is held open so it
+/// cannot be renamed or removed, and links at any entry are refused. Access is
+/// the folder's own access list.
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use crate::platform::windows::{self, Dir};
+    use std::{
+        fs::{DirBuilder, File, OpenOptions},
+        io::{ErrorKind, Read, Write},
+        sync::atomic::{AtomicU64, Ordering},
+    };
+    use unicode_casefold::UnicodeCaseFold;
+    const SUFFIX: &str = ".reb-workspace-lock-v1";
+    static TEMPORARY: AtomicU64 = AtomicU64::new(0);
+
+    fn regular_single(file: &File, label: &str) -> Result<windows::Info> {
+        let found = windows::info(file)?;
+        if !found.is_file() || found.links != 1 {
+            return Err(Error::bad(format!(
+                "{label} must be a user-owned regular file with one link"
+            )));
+        }
+        Ok(found)
     }
-    pub fn read(&self, _: usize) -> Result<Option<Vec<u8>>> {
-        unreachable!()
+
+    pub struct Lease {
+        directory: Dir,
+        lock: File,
+        target: String,
     }
-    pub fn write(&self, _: &[u8]) -> Result<()> {
-        unreachable!()
+    impl Drop for Lease {
+        fn drop(&mut self) {
+            let _ = windows::unlock(&self.lock);
+        }
+    }
+    impl Lease {
+        pub fn acquire(path: &Path) -> Result<Self> {
+            let filename = path
+                .file_name()
+                .ok_or_else(|| Error::bad("Workspace path must name a file"))?
+                .to_str()
+                .ok_or_else(|| Error::bad("Workspace path is not valid Unicode"))?;
+            let folded = filename.case_fold().collect::<String>();
+            // Windows drops trailing dots and spaces from a name.
+            let folded = folded.trim_end_matches(['.', ' ']);
+            if folded.ends_with(SUFFIX) || folded.starts_with(".reb-workspace-") {
+                return Err(Error::bad(
+                    "Workspace path uses a reserved writer-lock or temporary filename",
+                ));
+            }
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            DirBuilder::new()
+                .recursive(true)
+                .create(parent)
+                .map_err(|error| durable::refused(parent, "written", error))?;
+            let directory = parent
+                .canonicalize()
+                .and_then(|parent| Dir::open(&parent))
+                .map_err(|error| durable::refused(parent, "written", error))?;
+            let lock_name = format!("{filename}{SUFFIX}");
+            let mut options = OpenOptions::new();
+            options.read(true).write(true);
+            let lock = match directory.open_file(&lock_name, &options) {
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    match directory.open_file(&lock_name, options.clone().create_new(true)) {
+                        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                            directory.open_file(&lock_name, &options)
+                        }
+                        result => result,
+                    }
+                }
+                result => result,
+            }
+            .map_err(|error| {
+                Error::bad(format!(
+                    "Workspace writer lock could not be opened safely: {error}"
+                ))
+            })?;
+            if regular_single(&lock, "Workspace writer lock")?.size != 0 {
+                return Err(Error::bad("Workspace writer lock must be empty"));
+            }
+            if let Err(error) = windows::lock(&lock, true, false) {
+                if error.kind() == ErrorKind::WouldBlock {
+                    return Err(Error::conflict(
+                        "Workspace is busy saving in another window or process; reload before saving again",
+                    ));
+                }
+                return Err(Error::storage(format!(
+                    "Workspace writer lock could not be acquired: {error}. Keep the workspace on a local disk, then repeat the call."
+                )));
+            }
+            Ok(Self {
+                directory,
+                lock,
+                target: filename.to_owned(),
+            })
+        }
+        pub fn read(&self, maximum: usize) -> Result<Option<Vec<u8>>> {
+            let file = match self
+                .directory
+                .open_file(&self.target, OpenOptions::new().read(true))
+            {
+                Ok(file) => file,
+                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+                Err(_) => return Err(Error::bad("Workspace store must be a regular file")),
+            };
+            regular_single(&file, "Workspace store")?;
+            let mut bytes = Vec::new();
+            file.take((maximum as u64).saturating_add(1))
+                .read_to_end(&mut bytes)?;
+            if bytes.len() > maximum {
+                return Err(Error::bad("Store exceeds its byte limit"));
+            }
+            Ok(Some(bytes))
+        }
+        pub fn write(&self, bytes: &[u8]) -> Result<()> {
+            let failed = |error: std::io::Error| {
+                durable::refused(Path::new(&self.target), "written", error)
+            };
+            let target = self.directory.entry(&self.target).map_err(failed)?;
+            let (temporary_path, mut temporary) = (0..64)
+                .find_map(|_| {
+                    let sequence = TEMPORARY.fetch_add(1, Ordering::Relaxed);
+                    let name = format!(".reb-workspace-{}-{sequence}.tmp", std::process::id());
+                    let path = self.directory.path.join(name);
+                    match OpenOptions::new().write(true).create_new(true).open(&path) {
+                        Ok(file) => Some(Ok((path, file))),
+                        Err(error) if error.kind() == ErrorKind::AlreadyExists => None,
+                        Err(error) => Some(Err(failed(error))),
+                    }
+                })
+                .unwrap_or_else(|| {
+                    Err(Error::new(500, "Workspace temporary-file limit reached"))
+                })?;
+            let result = temporary
+                .write_all(bytes)
+                .and_then(|()| temporary.sync_all())
+                .and_then(|()| {
+                    drop(temporary);
+                    std::fs::rename(&temporary_path, &target)
+                })
+                .map_err(failed);
+            if result.is_err() {
+                let _ = std::fs::remove_file(&temporary_path);
+            }
+            result
+        }
     }
 }
 

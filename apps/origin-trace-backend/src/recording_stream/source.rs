@@ -10,10 +10,10 @@ use super::error::{Reason, Result, StreamError};
 use crate::count_text::plural;
 use crate::file_stamp::Stamp;
 use crate::session_completeness::recording::{REPORT_FILE, was_recorded};
+use crate::platform::FileAt;
 use serde_json::Value;
 use std::{
     fs::File,
-    os::unix::fs::FileExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -269,7 +269,7 @@ pub struct ChunkMeta {
 
 pub fn parse_chunk(path: &Path, number: u64) -> std::io::Result<ChunkMeta> {
     let file = File::open(path)?;
-    let stamp = Stamp::of(&file.metadata()?);
+    let stamp = Stamp::of_file(&file)?;
     let file_bytes = stamp.bytes;
     let mut meta = ChunkMeta {
         number,
@@ -420,8 +420,7 @@ impl StreamFiles {
                 .binary_search_by_key(&number, |chunk| chunk.number);
             let same = known.map(|at| &old.chunks[at]).ok().filter(|chunk| {
                 chunk.header_words != 0
-                    && std::fs::metadata(&chunk.path)
-                        .is_ok_and(|metadata| Stamp::of(&metadata) == chunk.stamp)
+                    && Stamp::of_path(&chunk.path).is_ok_and(|stamp| stamp == chunk.stamp)
             });
             next.push(match same {
                 Some(chunk) => chunk.clone(),

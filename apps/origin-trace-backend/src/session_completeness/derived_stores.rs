@@ -86,7 +86,7 @@ fn advance(lines: &mut Lines, file: &mut File, deadline: Instant) -> std::io::Re
 fn store(path: &Path, deadline: Instant) -> Store {
     let opened = artifact_store::open_regular(path).and_then(|file| {
         let Some(file) = file else { return Ok(None) };
-        let stamp = Stamp::of(&file.metadata()?);
+        let stamp = Stamp::of_file(&file)?;
         Ok(Some((file, stamp)))
     });
     let (mut file, stamp) = match opened {

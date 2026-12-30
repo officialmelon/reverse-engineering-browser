@@ -18,13 +18,10 @@ use crate::{
     error::{Cause, Code, Error, Reason, Result},
     validation,
 };
+use crate::platform::net::UnixStream;
 use serde_json::{Value, json};
 use std::{
     io::Read,
-    os::unix::{
-        fs::{FileTypeExt, MetadataExt, PermissionsExt},
-        net::UnixStream,
-    },
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
@@ -386,7 +383,23 @@ fn decode_response(bytes: &[u8; RESPONSE_HEADER]) -> Option<ResponseHeader> {
 
 /// Same checks as the live Wasm socket: a user-only socket in a user-only
 /// directory, neither of them a symlink.
+#[cfg(windows)]
 fn trusted_socket(path: &Path) -> Result<()> {
+    use crate::platform::windows;
+    let private = path.parent().is_some_and(|parent| {
+        windows::path_info(parent).is_ok_and(|found| found.is_dir())
+    }) && windows::is_socket(path);
+    if !private {
+        return Err(unavailable(
+            "The native debugger socket is not a private user socket. Nothing was sent.",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn trusted_socket(path: &Path) -> Result<()> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
     let uid = unsafe { libc::getuid() };
     let parent = path
         .parent()

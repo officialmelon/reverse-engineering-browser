@@ -138,6 +138,13 @@ fn the_index_of_a_stream_of_definitions_weighs_a_few_times_the_stream() {
 }
 
 /// Peak resident memory of this process, in bytes.
+#[cfg(windows)]
+fn peak_rss() -> u64 {
+    crate::platform::windows::peak_working_set()
+}
+
+/// Peak resident memory of this process, in bytes.
+#[cfg(unix)]
 fn peak_rss() -> u64 {
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
     assert_eq!(unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) }, 0);

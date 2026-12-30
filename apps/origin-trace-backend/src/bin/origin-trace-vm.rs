@@ -57,6 +57,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if let Some(descriptor) = options.lock_descriptor {
+        #[cfg(unix)]
         if unsafe { libc::flock(descriptor, libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             let error = std::io::Error::last_os_error();
             if error.kind() == std::io::ErrorKind::WouldBlock {
@@ -65,6 +66,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("{error}");
             std::process::exit(1);
         }
+        // Only the shell launcher passes one; the Windows launcher locks itself.
+        #[cfg(windows)]
+        {
+            eprintln!("--lock-descriptor {descriptor}: not supported on Windows (busy is {BUSY})");
+            std::process::exit(1);
+        }
+        #[cfg(unix)]
         return Ok(());
     }
     if let (Some(kind), Some(input), Some(output)) =
@@ -80,7 +88,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (Some(artifacts), Some(events)) = (&options.artifacts, &options.events) else {
         unreachable!("clap requires both without --prepare and the launcher's other checks");
     };
-    #[cfg(unix)]
     if let Some(owner) = options.follow {
         return Ok(origin_trace_backend::vm::follow(artifacts, events, owner)?);
     }

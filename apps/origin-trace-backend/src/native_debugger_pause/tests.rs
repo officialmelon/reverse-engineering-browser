@@ -4,7 +4,8 @@
 
 use super::peer::{decode_request, encode_reply};
 use super::*;
-use std::{os::unix::net::UnixListener, time::Instant};
+use crate::platform::net::{UnixListener, UnixStream};
+use std::time::Instant;
 use wire::{OP_RESUME, OP_SELECT_DOCUMENT};
 
 #[test]
@@ -26,7 +27,7 @@ fn without_a_socket_the_state_is_unsupported_and_nothing_is_sent() {
 #[test]
 fn a_missing_peer_is_unavailable_not_an_idle_debugger() {
     let directory = tempfile::tempdir().expect("a private directory");
-    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+    crate::platform::set_mode(directory.path(), 0o700)
         .expect("private");
     let socket = directory.path().join("absent.sock");
     let pause = NativeDebuggerPause::new(Some(socket));
@@ -45,11 +46,11 @@ fn a_missing_peer_is_unavailable_not_an_idle_debugger() {
 /// takes it and says nothing until the client gives up.
 fn stand_in(reply: Option<Value>) -> (tempfile::TempDir, NativeDebuggerPause) {
     let directory = tempfile::tempdir().expect("a private directory");
-    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+    crate::platform::set_mode(directory.path(), 0o700)
         .expect("private");
     let socket = directory.path().join("peer.sock");
     let listener = UnixListener::bind(&socket).expect("bind");
-    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).expect("private");
+    crate::platform::set_mode(&socket, 0o600).expect("private");
     std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("a client");
         let mut header = [0u8; REQUEST_HEADER];
@@ -115,10 +116,11 @@ fn what_the_browser_says_for_a_silent_page_is_passed_on() {
     assert!(state.get("renderer").is_none(), "{state}");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_world_readable_socket_is_refused_before_anything_is_sent() {
     let peer = Peer::spawn(Engine::new()).expect("the contract peer starts");
-    std::fs::set_permissions(peer.socket(), std::fs::Permissions::from_mode(0o666))
+    crate::platform::set_mode(peer.socket(), 0o666)
         .expect("relax the socket");
     let pause = NativeDebuggerPause::new(Some(peer.socket().to_path_buf()));
     assert_eq!(pause.state()["reason"], "peer_unavailable");
@@ -256,11 +258,11 @@ fn the_peer_refuses_a_frame_it_cannot_decode() {
 #[test]
 fn a_reply_that_disagrees_with_its_header_is_not_a_result() {
     let directory = tempfile::tempdir().expect("a private directory");
-    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+    crate::platform::set_mode(directory.path(), 0o700)
         .expect("private");
     let socket = directory.path().join("liar.sock");
     let listener = UnixListener::bind(&socket).expect("bind");
-    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
+    crate::platform::set_mode(&socket, 0o600)
         .expect("private socket");
     // Four replies, in the order the asserts below ask for them.
     let bodies: Vec<Vec<u8>> = vec![

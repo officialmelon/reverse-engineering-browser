@@ -4,7 +4,6 @@ use crate::{config::Options, recording_stream::replays};
 use serde_json::{Value, json};
 use std::{
     io::Read,
-    os::unix::{ffi::OsStrExt, process::CommandExt},
     path::{Component, Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
@@ -38,12 +37,19 @@ const WORKER_DUMPS: [(u64, &str, &str); 4] = [
 const PROGRAM_DATA: [&str; 2] = ["icudtl.dat", "snapshot_blob.bin"];
 /// What the launcher names when no dump that was given is of the thread's global.
 const DUMPED_BY: &str = "tools/global-shape/collect.mjs";
+#[cfg(unix)]
 const PROGRAM: &str = "reb-replay/reb-replay";
+#[cfg(windows)]
+const PROGRAM: &str = "reb-replay/reb-replay.exe";
 const LAUNCHER: &str = "replay-recording.py";
 /// The app that carries the replay program of the browser it was released with.
 const RELEASED: &str = "Origin Trace.app/Contents/Resources";
 /// What runs the launcher.
+#[cfg(unix)]
 const PYTHON: &str = "/usr/bin/python3";
+/// Found on `PATH`.
+#[cfg(windows)]
+const PYTHON: &str = "python.exe";
 /// What a release says of its program, beside it (`tools/replay_package.py`).
 const RECORD: &str = "replay-program.json";
 
@@ -118,7 +124,7 @@ fn programs(own: Option<&Path>, browser: Option<&Path>) -> Vec<PathBuf> {
     for folder in [own, browser].into_iter().flatten().filter_map(beside) {
         all.extend([
             folder.join(PROGRAM),
-            folder.join("reb-replay"),
+            folder.join(format!("reb-replay{}", std::env::consts::EXE_SUFFIX)),
             folder.join(RELEASED).join(PROGRAM),
         ]);
     }
@@ -136,7 +142,16 @@ fn no_python(developer: Option<&Path>) -> Option<String> {
     (!there).then(|| "A replay is started with Python 3, which comes with Apple's Command Line Tools, and these are not installed. Install them with `xcode-select --install`".into())
 }
 
+#[cfg(windows)]
 fn python_missing() -> Option<String> {
+    let found = std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|folder| folder.join(PYTHON).is_file()));
+    (!found).then(|| "A replay is started with Python 3. Install it and put python.exe on PATH".into())
+}
+
+#[cfg(unix)]
+fn python_missing() -> Option<String> {
+    use std::os::unix::ffi::OsStrExt;
     // Once it is there it stays, and an answer asks for this every time.
     static THERE: OnceLock<()> = OnceLock::new();
     if THERE.get().is_some() {
@@ -325,15 +340,25 @@ impl Tools {
             command.arg("--values").arg(recipe);
         }
         // A group of its own, so that all of it can be ended and nothing else.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(
+            &mut command,
+            crate::platform::windows::CREATE_NO_WINDOW
+                | crate::platform::windows::CREATE_NEW_PROCESS_GROUP,
+        );
         command
-            .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let child = command
             .spawn()
             .map_err(|why| format!("The launcher of replays did not start: {why}"))?;
+        #[cfg(unix)]
         let mut running = Running(child);
+        #[cfg(windows)]
+        let mut running = Running::new(child);
         let out = kept(running.0.stdout.take());
         let errors = kept(running.0.stderr.take());
         let mut told = Instant::now();
@@ -483,9 +508,11 @@ fn written(session: &Path) -> u64 {
         .map_or(0, |found| found.len())
 }
 
+#[cfg(unix)]
 /// The launcher, which ends with whoever waits for it.
 struct Running(Child);
 
+#[cfg(unix)]
 impl Running {
     fn group(&self) -> libc::pid_t {
         // The kernel hands out no number above this type.
@@ -529,6 +556,32 @@ impl Running {
     }
 }
 
+/// The launcher and its program, in one job object.
+#[cfg(windows)]
+struct Running(Child, crate::platform::windows::Group);
+
+#[cfg(windows)]
+impl Running {
+    fn new(child: Child) -> Self {
+        let group = crate::platform::windows::Group::attach(child.id());
+        Self(child, group)
+    }
+
+    fn over(&mut self) -> std::io::Result<bool> {
+        self.0.try_wait().map(|status| status.is_some())
+    }
+
+    /// Windows cannot ask it to end, so the whole job is ended.
+    fn interrupt(&mut self) {
+        self.1.kill();
+    }
+
+    fn end(&mut self) -> std::io::Result<ExitStatus> {
+        self.1.kill();
+        self.0.wait()
+    }
+}
+
 impl Drop for Running {
     fn drop(&mut self) {
         // It is waited for already, but after a panic.
@@ -542,6 +595,8 @@ impl Drop for Running {
 mod tests {
     use super::*;
 
+    // The layouts of macOS bundles.
+    #[cfg(unix)]
     #[test]
     fn the_program_is_looked_for_beside_the_app_and_beside_the_browser() {
         let own = Path::new("/Apps/Origin Trace.app/Contents/MacOS/OriginTraceBackend");
@@ -565,6 +620,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_program_beside_the_browser_is_taken_with_its_dumps() {
         use clap::Parser;
@@ -597,6 +653,7 @@ mod tests {
         assert!(named[0].missing().unwrap().contains("other"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_mac_without_the_developer_tools_is_told_what_to_install() {
         let folder = tempfile::tempdir().unwrap();
@@ -612,6 +669,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_recording_gets_the_program_of_its_browser() {
         use clap::Parser;

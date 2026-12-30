@@ -130,10 +130,11 @@ impl Capture {
         if unsafe { libc::kill(broker.pid, libc::SIGUSR1) } != 0 {
             return Err(StopRefusal::Signal(std::io::Error::last_os_error()));
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         {
-            let _ = broker;
-            return Err(StopRefusal::UnconfirmedBroker);
+            use crate::platform::windows;
+            windows::set_event(&windows::broker_stop_event(broker.pid as u32))
+                .map_err(StopRefusal::Signal)?;
         }
         *state = next(*state, Event::StopDelivered);
         Ok(*state)
@@ -176,10 +177,9 @@ fn writer_holds(guard: &Path) -> bool {
         }
         std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = guard;
-        false
+        crate::platform::windows::writer_holds(guard) == Some(true)
     }
 }
 
@@ -189,10 +189,9 @@ fn is_socket(path: &Path) -> bool {
         use std::os::unix::fs::FileTypeExt;
         std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket())
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = path;
-        false
+        crate::platform::windows::is_socket(path)
     }
 }
 
@@ -245,7 +244,12 @@ fn start_time(pid: i32) -> Option<(u64, u64)> {
     Some((ticks, 0))
 }
 
-#[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+#[cfg(windows)]
+fn start_time(pid: i32) -> Option<(u64, u64)> {
+    crate::platform::windows::start_time(u32::try_from(pid).ok()?).map(|ticks| (ticks, 0))
+}
+
+#[cfg(not(any(target_vendor = "apple", target_os = "linux", windows)))]
 fn start_time(_: i32) -> Option<(u64, u64)> {
     None
 }

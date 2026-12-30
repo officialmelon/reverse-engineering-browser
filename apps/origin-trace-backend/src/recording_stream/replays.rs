@@ -14,7 +14,6 @@ use serde_json::Value;
 use std::{
     fs::{File, OpenOptions},
     io::Read,
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
@@ -56,11 +55,7 @@ impl Replay {
 
 /// A small file of a replay's folder, `None` when there is none that can be read.
 fn read(path: &Path) -> Option<Value> {
-    let file: File = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(path)
-        .ok()?;
+    let file: File = crate::platform::open_nofollow(OpenOptions::new().read(true), path).ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
     }

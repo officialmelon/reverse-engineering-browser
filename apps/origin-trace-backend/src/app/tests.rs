@@ -666,13 +666,12 @@ async fn app_with_requests(requests: u64) -> (tempfile::TempDir, Arc<App>) {
     options.socket = Some(root.path().join("absent.sock"));
     options.broker_pid = Some(i32::MAX);
     for store in ["events", "trace", "signals"] {
-        use std::os::unix::fs::OpenOptionsExt;
         let guard = root.path().join(format!("{store}.jsonl.reb-lock-v1"));
         let mut private = std::fs::OpenOptions::new();
-        let mut file = private
+        let mut file = crate::platform::private(&mut private)
             .write(true)
             .create_new(true)
-            .mode(0o600)
+
             .open(guard)
             .unwrap();
         std::io::Write::write_all(&mut file, b"REB_EVIDENCE_GUARD_V1\n").unwrap();

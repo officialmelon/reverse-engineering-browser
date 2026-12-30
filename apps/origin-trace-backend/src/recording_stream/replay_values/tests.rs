@@ -161,6 +161,7 @@ fn a_place_the_replay_said_nothing_of_is_told_as_that() {
     assert!(Values::open(folder.path()).is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_file_of_another_form_is_told_from_a_damaged_one() {
     let folder = tempfile::tempdir().unwrap();

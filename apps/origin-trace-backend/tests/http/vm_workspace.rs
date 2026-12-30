@@ -460,7 +460,9 @@ async fn vm_http_refreshes_event_only_changes_and_agrees_with_cli() {
     events[0]["artifact_id"] = json!("0");
     let replacement = server.root.path().join("replacement.jsonl");
     std::fs::write(&replacement, jsonl(&events)).unwrap();
-    std::fs::File::open(&replacement)
+    std::fs::File::options()
+        .write(true)
+        .open(&replacement)
         .unwrap()
         .set_times(std::fs::FileTimes::new().set_modified(modified))
         .unwrap();
@@ -502,7 +504,9 @@ async fn vm_http_refreshes_event_only_changes_and_agrees_with_cli() {
     // In-place changes with restored mtime are distinguished by change time.
     events[0]["artifact_id"] = json!("1");
     server.file("events.jsonl", &jsonl(&events));
-    std::fs::File::open(&event_path)
+    std::fs::File::options()
+        .write(true)
+        .open(&event_path)
         .unwrap()
         .set_times(std::fs::FileTimes::new().set_modified(modified))
         .unwrap();

@@ -283,12 +283,32 @@ impl Mcp {
 
     /// The memory the server holds in RAM now, in megabytes.
     pub(crate) fn resident_megabytes(&self) -> u64 {
-        let output = Command::new("ps")
-            .args(["-o", "rss=", "-p", &self.child.id().to_string()])
-            .output()
-            .unwrap();
-        let kilobytes = String::from_utf8(output.stdout).unwrap();
-        kilobytes.trim().parse::<u64>().unwrap() / 1024
+        #[cfg(unix)]
+        {
+            let output = Command::new("ps")
+                .args(["-o", "rss=", "-p", &self.child.id().to_string()])
+                .output()
+                .unwrap();
+            let kilobytes = String::from_utf8(output.stdout).unwrap();
+            kilobytes.trim().parse::<u64>().unwrap() / 1024
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::ProcessStatus::{
+                GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+            };
+            // SAFETY: zeroed counters of the size given, and a handle of a
+            // child that is still held.
+            let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+            let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+            let process = self.child.as_raw_handle();
+            assert_ne!(
+                unsafe { GetProcessMemoryInfo(process, &mut counters, size) },
+                0
+            );
+            counters.WorkingSetSize as u64 / (1024 * 1024)
+        }
     }
 
     /// Waits for the server to exit on its own, with stdin still open.

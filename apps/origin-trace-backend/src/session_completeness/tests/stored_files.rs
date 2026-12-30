@@ -1,6 +1,7 @@
 //! Evidence that was whole when the session ended and is not now, and losses
 //! the session's own records count: each is a cause that names the file or
 //! says what its count counts, and none reads as complete.
+use crate::platform::FileAt as _;
 use super::*;
 use crate::{
     recording_stream::tests::{
@@ -11,7 +12,6 @@ use crate::{
 };
 use std::{
     fs,
-    os::unix::fs::FileExt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };

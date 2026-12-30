@@ -1,12 +1,10 @@
 //! start_live_session, the one tool that is not an HTTP operation, and the
 //! session operations that act only on a session this connection started.
-#[cfg(unix)]
 use super::arguments::{accepted, refusal};
 use super::compact;
 use super::results::tool_message;
 use super::schema::client_schema;
 use origin_trace_backend::home_path::shown;
-#[cfg(unix)]
 pub(super) use origin_trace_backend::session_launch::StartOptions;
 use serde_json::{Value, json};
 
@@ -56,7 +54,6 @@ pub(super) fn session_start_tool(spec: &Value) -> Result<Value, String> {
 }
 
 /// The options of a `start_live_session` call, or why it cannot start one.
-#[cfg(unix)]
 pub(super) fn start_options(spec: &Value, params: &Value) -> Result<StartOptions, String> {
     let arguments = params
         .get("arguments")
@@ -81,7 +78,6 @@ pub(super) fn start_options(spec: &Value, params: &Value) -> Result<StartOptions
 
 /// Starts a session for `start_live_session` and returns the tool result with
 /// the session it started, so the caller can bind this connection to it.
-#[cfg(unix)]
 pub(super) async fn start_session(
     options: &StartOptions,
 ) -> (Value, Option<origin_trace_backend::session_launch::Started>) {
@@ -108,7 +104,6 @@ pub(super) async fn start_session(
 }
 
 /// Every text of `value` as an agent is shown it.
-#[cfg(unix)]
 fn show_paths(value: &mut Value) {
     match value {
         Value::String(text) => *text = shown(text),
@@ -121,7 +116,6 @@ fn show_paths(value: &mut Value) {
 /// The session this connection started, for saying what became of it: its
 /// backend can no longer answer that once it is over.
 pub(super) struct Session {
-    #[cfg(unix)]
     started: origin_trace_backend::session_launch::Started,
     id: String,
     folder: String,
@@ -172,7 +166,6 @@ impl After {
 }
 
 impl Session {
-    #[cfg(unix)]
     pub(super) fn of(started: origin_trace_backend::session_launch::Started) -> Self {
         Self {
             id: started.session_id.clone(),
@@ -186,20 +179,17 @@ impl Session {
     /// replayed, only then, so a connection stays on one that has a recording; one
     /// that has no other session to go back to stays on any.
     pub(super) fn after(&self, home: bool) -> After {
-        #[cfg(unix)]
         if self.started.records || !home {
             return After::Reading { home };
         }
         if home { After::Home } else { After::Nowhere }
     }
 
-    #[cfg(unix)]
     pub(super) fn started(&self) -> &origin_trace_backend::session_launch::Started {
         &self.started
     }
 
     /// The answer of a read that came while it is still being stored.
-    #[cfg(unix)]
     pub(super) fn ending(&self) -> String {
         format!(
             "The live session {} is still ending: what it recorded is being stored and checked, which takes longer for a big recording. Send the same call again. No request was sent.",
@@ -208,7 +198,6 @@ impl Session {
     }
 
     /// The answer when its files cannot be read over this connection.
-    #[cfg(unix)]
     pub(super) fn unreadable(&self, error: &str) -> String {
         format!(
             "What the live session {} recorded is kept in {}, and cannot be read over this connection. {} No request was sent.",
@@ -339,18 +328,8 @@ pub(super) async fn end_started(base: &str, instance: Option<&str>, timeout: f64
     let _ = request.send().await;
 }
 
-#[cfg(not(unix))]
-pub(super) struct StartOptions;
 
-#[cfg(not(unix))]
-pub(super) fn start_options(_: &Value, _: &Value) -> Result<StartOptions, String> {
-    Err("Live sessions start only on macOS and Linux".into())
-}
 
-#[cfg(not(unix))]
-pub(super) async fn start_session(_: &StartOptions) -> (Value, Option<()>) {
-    unreachable!("start_options refuses every start")
-}
 
 /// Follows the tool's name: session_action, browser_action and the other
 /// session operations act only on a session this connection started.

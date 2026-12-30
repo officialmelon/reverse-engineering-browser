@@ -422,7 +422,7 @@ async fn js_invocation_sites_real_worker_resolves_names_and_positions() {
     // The site equals what the Python tool writes for the same bytes and `(`.
     let path = directory.path().join("glue.js");
     std::fs::write(&path, bytes).unwrap();
-    let output = Command::new("python3")
+    let output = Command::new(if cfg!(windows) { "python" } else { "python3" })
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/native-js-invocation-site.py"))
         .arg(format!("{}:7:{anchor}", path.display()))
         .output()

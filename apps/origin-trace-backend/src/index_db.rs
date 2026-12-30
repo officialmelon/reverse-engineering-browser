@@ -166,15 +166,17 @@ pub fn remove(source: &Path, suffix: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn identity_of(metadata: &std::fs::Metadata) -> String {
+pub(crate) fn identity_of(file: &File) -> std::io::Result<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        format!("{}:{}", metadata.dev(), metadata.ino())
+        let metadata = file.metadata()?;
+        Ok(format!("{}:{}", metadata.dev(), metadata.ino()))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        format!("{:?}", metadata.created().ok())
+        let info = crate::platform::windows::info(file)?;
+        Ok(format!("{}:{}", info.dev, info.ino))
     }
 }
 
@@ -358,9 +360,8 @@ impl Sidecar {
     }
 
     fn checked(&mut self, file: &mut File) -> Result<Position> {
-        let metadata = file.metadata()?;
-        let identity = identity_of(&metadata);
-        self.checked = Stamp::of(&metadata);
+        let identity = identity_of(file)?;
+        self.checked = Stamp::of_file(file)?;
         let mut meta = self.meta()?;
         let same = meta.identity == identity
             && meta.indexed_to <= self.checked.bytes

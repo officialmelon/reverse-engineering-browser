@@ -56,8 +56,7 @@ impl GapTally {
         };
         let (stamp, identity) = match &file {
             Some(file) => {
-                let metadata = file.metadata()?;
-                (Stamp::of(&metadata), index_db::identity_of(&metadata))
+                (Stamp::of_file(file)?, index_db::identity_of(file)?)
             }
             None => Default::default(),
         };

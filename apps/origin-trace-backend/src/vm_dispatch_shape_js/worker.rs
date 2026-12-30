@@ -128,12 +128,18 @@ pub fn worker_entry() {
         }
         #[cfg(test)]
         match std::env::var("REB_JS_TEST_FAULT").as_deref() {
+            #[cfg(unix)]
             Ok("timeout") => {
                 unsafe { libc::raise(libc::SIGSTOP) };
             }
+            #[cfg(windows)]
+            Ok("timeout") => std::thread::sleep(std::time::Duration::from_secs(600)),
+            #[cfg(unix)]
             Ok("crash") => {
                 unsafe { libc::raise(libc::SIGKILL) };
             }
+            #[cfg(windows)]
+            Ok("crash") => std::process::abort(),
             Ok("protocol") => {
                 // Read the whole request first, as a real worker does. Exiting
                 // with input unread races the parent's write into a broken
@@ -142,6 +148,7 @@ pub fn worker_entry() {
                 print!("invalid worker reply");
                 std::process::exit(0);
             }
+            #[cfg(unix)]
             Ok("capabilities") => {
                 assert!(
                     std::env::vars_os()
@@ -182,6 +189,7 @@ pub(crate) fn worker_command_for(
             return Err(std::io::Error::other("fixture spawn failure"));
         }
         command.env("REB_JS_TEST_FAULT", fault);
+        #[cfg(unix)]
         if fault == "capabilities" {
             // SAFETY: this fixture hook uses only async-signal-safe syscalls.
             unsafe {

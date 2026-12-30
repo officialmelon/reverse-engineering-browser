@@ -12,7 +12,6 @@ use crate::{
 use base64::Engine;
 use serde_json::{Value, json};
 use std::{
-    os::unix::process::ExitStatusExt,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -110,6 +109,12 @@ impl LiveBrowser {
 
     /// The process that holds the profile's singleton lock, when it is alive.
     /// Chromium's lock is a symlink whose target is `<host>-<pid>`.
+    #[cfg(windows)]
+    fn holder(profile: &Path) -> Option<i32> {
+        i32::try_from(crate::platform::windows::profile_holder(profile)?).ok()
+    }
+
+    #[cfg(unix)]
     fn holder(profile: &Path) -> Option<i32> {
         let target = std::fs::read_link(profile.join("SingletonLock")).ok()?;
         let pid = target
@@ -278,7 +283,7 @@ impl LiveBrowser {
                 .spawn()?;
             match tokio::time::timeout_at(deadline, relay.wait()).await {
                 Ok(Ok(status)) if status.success() => break,
-                Ok(Ok(status)) if status.signal().is_some() && launches < RELAY_LAUNCHES => {
+                Ok(Ok(status)) if crate::platform::exit_signal(&status).is_some() && launches < RELAY_LAUNCHES => {
                     launches += 1;
                 }
                 Ok(Ok(_)) | Ok(Err(_)) => {
@@ -758,7 +763,10 @@ impl LiveBrowser {
         // The launcher is this process's parent. A different parent means the
         // launcher is gone and the PID may now name an unrelated process.
         #[cfg(unix)]
-        if unsafe { libc::getppid() } != launcher {
+        let gone = unsafe { libc::getppid() } != launcher;
+        #[cfg(windows)]
+        let gone = !crate::platform::windows::alive(launcher as u32);
+        if gone {
             return Err(Error::conflict(
                 "The live-session launcher is no longer running; nothing was stopped.",
             )
@@ -769,6 +777,13 @@ impl LiveBrowser {
             #[cfg(unix)]
             unsafe {
                 libc::kill(launcher, libc::SIGTERM);
+            }
+            // The Windows launcher ends the session, and cleans up, when its
+            // backend exits; ending the launcher itself would skip that.
+            #[cfg(windows)]
+            {
+                let _ = launcher;
+                std::process::exit(0);
             }
         });
         let mut result = json!({"ok": true, "action": "end", "ending": true});
@@ -824,19 +839,17 @@ fn counted_after(path: &Path, cursor: u64, counts: impl Fn(&Value) -> bool) -> R
 /// never observes a torn decimal.
 pub fn bump_wasm_budget_reset(path: &Path) -> Result<u64> {
     let lock_path = path.with_extension("lock");
-    let lock = {
-        use std::os::unix::fs::OpenOptionsExt;
+    let lock = crate::platform::private(
         std::fs::OpenOptions::new()
             .create(true)
             .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&lock_path)
-            .map_err(|_| {
-                Error::conflict("The Wasm sample-budget reset file could not be updated.")
-                    .with_code(Code::DependencyUnavailable)
-            })?
-    };
+            .truncate(true),
+    )
+    .open(&lock_path)
+    .map_err(|_| {
+        Error::conflict("The Wasm sample-budget reset file could not be updated.")
+            .with_code(Code::DependencyUnavailable)
+    })?;
     lock_wasm_budget_reset(&lock)?;
     let result = bump_wasm_budget_reset_locked(path);
     unlock_wasm_budget_reset(&lock);
@@ -859,13 +872,13 @@ fn bump_wasm_budget_reset_locked(path: &Path) -> Result<u64> {
     let temporary = path.with_extension("tmp");
     {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&temporary)
+        let mut file = crate::platform::private(
+            std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true),
+        )
+        .open(&temporary)
             .map_err(|_| {
                 Error::conflict("The Wasm sample-budget reset file could not be updated.")
                     .with_code(Code::DependencyUnavailable)
@@ -886,6 +899,20 @@ fn bump_wasm_budget_reset_locked(path: &Path) -> Result<u64> {
     Ok(next)
 }
 
+#[cfg(windows)]
+fn lock_wasm_budget_reset(file: &std::fs::File) -> Result<()> {
+    crate::platform::windows::lock(file, true, true).map_err(|_| {
+        Error::conflict("The Wasm sample-budget reset file could not be updated.")
+            .with_code(Code::DependencyUnavailable)
+    })
+}
+
+#[cfg(windows)]
+fn unlock_wasm_budget_reset(file: &std::fs::File) {
+    let _ = crate::platform::windows::unlock(file);
+}
+
+#[cfg(unix)]
 fn lock_wasm_budget_reset(file: &std::fs::File) -> Result<()> {
     use std::os::unix::io::AsRawFd;
     // Blocking is safe: each critical section is one small read and rename.
@@ -900,6 +927,7 @@ fn lock_wasm_budget_reset(file: &std::fs::File) -> Result<()> {
     }
 }
 
+#[cfg(unix)]
 fn unlock_wasm_budget_reset(file: &std::fs::File) {
     use std::os::unix::io::AsRawFd;
     unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
@@ -919,10 +947,9 @@ fn alive(pid: i32) -> bool {
     {
         unsafe { libc::kill(pid, 0) == 0 }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = pid;
-        false
+        crate::platform::windows::alive(pid as u32)
     }
 }
 

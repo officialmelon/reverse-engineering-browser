@@ -53,6 +53,13 @@ fn counted(n: i32) -> (Vec<u64>, Vec<(u32, u32, u32)>) {
 }
 
 /// Peak resident memory of this process, in bytes.
+#[cfg(windows)]
+fn peak_rss() -> u64 {
+    crate::platform::windows::peak_working_set()
+}
+
+/// Peak resident memory of this process, in bytes.
+#[cfg(unix)]
 fn peak_rss() -> u64 {
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
     assert_eq!(unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) }, 0);

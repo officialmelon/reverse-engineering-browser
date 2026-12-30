@@ -4,7 +4,7 @@
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use std::os::unix::io::AsRawFd;
-use std::os::unix::net::UnixStream;
+use crate::platform::net::UnixStream;
 
 pub(super) const MAGIC: u32 = 0x4442_4552;
 pub(super) const VERSION: u16 = 1;

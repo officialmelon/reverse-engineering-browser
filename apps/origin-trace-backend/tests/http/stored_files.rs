@@ -116,7 +116,7 @@ async fn an_event_store_changed_in_place_is_read_again() {
     let start = middle + bytes[middle..].iter().position(|b| *b == b'\n').unwrap() + 1;
     let end = start + bytes[start..].iter().position(|b| *b == b'\n').unwrap();
     bytes[start..end].fill(b'x');
-    std::os::unix::fs::FileExt::write_all_at(&set(), &bytes, 0).unwrap();
+    origin_trace_backend::platform::FileAt::write_all_at(&set(), &bytes, 0).unwrap();
     let verdict = completeness(&server).await;
     assert_eq!(verdict["verdict"], "incomplete", "{verdict:#}");
     assert_eq!(cause(&verdict, "malformed_records")["count"], "1");

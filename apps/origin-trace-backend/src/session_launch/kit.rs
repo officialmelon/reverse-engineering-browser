@@ -29,6 +29,17 @@ impl Kit {
     /// The backend the launcher runs, with its default from `options.sh`.
     pub(super) fn backend(&self) -> PathBuf {
         self.named("REB_ORIGIN_TRACE_BACKEND").unwrap_or_else(|| {
+            #[cfg(windows)]
+            {
+                // The backend this program was built or packaged with.
+                let beside = std::env::current_exe()
+                    .ok()
+                    .map(|program| program.with_file_name("origin-trace-backend.exe"))
+                    .filter(|path| path.is_file());
+                if let Some(path) = beside {
+                    return path;
+                }
+            }
             let root = self.script.parent().and_then(Path::parent);
             root.unwrap_or(Path::new(""))
                 .join("apps/origin-trace-backend/target/debug/origin-trace-backend")
@@ -37,13 +48,18 @@ impl Kit {
 }
 
 pub(super) fn home() -> Result<PathBuf, String> {
-    std::env::var_os("HOME")
+    crate::platform::home_dir()
         .map(PathBuf::from)
         .ok_or_else(|| "HOME is required to start a live session".into())
 }
 
 /// The session root of the packaged app.
 pub(super) fn app_root(home: &Path) -> PathBuf {
+    // As run-live-session.ps1 names it.
+    #[cfg(windows)]
+    if let Some(data) = std::env::var_os("LOCALAPPDATA") {
+        return PathBuf::from(data).join(r"Origin Trace\sessions\live");
+    }
     home.join("Library/Application Support/Origin Trace/sessions/live")
 }
 
@@ -62,6 +78,10 @@ pub(super) fn kit() -> Result<Kit, String> {
             browser_cache: None,
             brave: None,
         });
+    }
+    #[cfg(windows)]
+    if let Some(kit) = windows_kit(directory) {
+        return Ok(kit);
     }
     // Packaged: <App>.app/Contents/MacOS/OriginTraceAPI beside the helpers.
     let resources = directory.join("../Resources/run-live-session.sh");
@@ -118,4 +138,34 @@ pub(super) fn kit() -> Result<Kit, String> {
         }
     }
     Err("No run-live-session.sh belongs with this reb-api build. Use the reb-api inside Origin Trace.app or a checkout build, or set REB_LIVE_SESSION_SCRIPT to a launcher with its live-session folder beside it.".into())
+}
+
+/// The Windows package (`bin` beside the launcher) or a checkout build.
+#[cfg(windows)]
+fn windows_kit(directory: &Path) -> Option<Kit> {
+    const PACKAGED: &str = "run-live-session.ps1";
+    const CHECKOUT: &str = "scripts/windows/run-live-session.ps1";
+    let data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    if let Some(root) = crate::config::windows_package_root()
+        && root.join(PACKAGED).is_file()
+    {
+        let home = home().ok()?;
+        return Some(Kit {
+            script: root.join(PACKAGED),
+            env: Vec::new(),
+            own_root: Some(app_root(&home)),
+            browser_cache: data.map(|data| data.join(r"Origin Trace\cache\sessions\live")),
+            brave: Some(root.join(r"browser\brave.exe")).filter(|path| path.is_file()),
+        });
+    }
+    let root = directory.ancestors().take(6).find(|ancestor| {
+        ancestor.join(CHECKOUT).is_file() && ancestor.join("AGENTS.md").is_file()
+    })?;
+    Some(Kit {
+        script: root.join(CHECKOUT),
+        env: Vec::new(),
+        own_root: Some(root.join(r"build\sessions\live")),
+        browser_cache: None,
+        brave: None,
+    })
 }

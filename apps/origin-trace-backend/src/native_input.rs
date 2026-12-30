@@ -22,7 +22,7 @@
 //! that process must not load window-server frameworks.
 // The platform-independent parts below are used by the macOS layer and the
 // tests; other platforms only validate requests and refuse.
-#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#![cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 use crate::browser_page::Own;
 use crate::error::{Code, Error, Result};
 use serde_json::{Value, json};
@@ -538,7 +538,7 @@ fn lost(message: impl Into<String>) -> Error {
     Error::conflict(message).with_code(Code::TargetUnavailable)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn unsupported() -> Error {
     Error::conflict("Browser control is available only on macOS. Nothing was sent.")
         .with_code(Code::DependencyUnavailable)
@@ -554,14 +554,14 @@ pub fn act(
     until: std::time::Instant,
 ) -> Result<Value> {
     let input = parse_on(request, surface)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         match surface {
             Surface::Session => mac::act(pid, input, until),
             Surface::Browser => mac::act_watching_tabs(pid, input, until),
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = (pid, input, until);
         Err(unsupported())
@@ -570,11 +570,11 @@ pub fn act(
 
 /// A new snapshot of the page, or another page of the latest one.
 pub fn snapshot(pid: i32, request: &crate::browser_page::PageRequest) -> Result<Value> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         mac::snapshot(pid, request)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = (pid, request);
         Err(unsupported())
@@ -583,11 +583,11 @@ pub fn snapshot(pid: i32, request: &crate::browser_page::PageRequest) -> Result<
 
 /// The dialog open in the browser, with its kind and heading, or `None`.
 pub fn dialog(pid: i32) -> Result<Option<Value>> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         mac::dialog(pid)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = pid;
         Err(unsupported())
@@ -597,11 +597,11 @@ pub fn dialog(pid: i32) -> Result<Option<Value>> {
 /// Refuses work that a dialog of the page would hold up or that would answer
 /// it: leaving the tab cancels a confirm or a prompt.
 pub fn refuse_under_dialog(pid: i32) -> Result<()> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         mac::refuse_under_dialog(pid)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = pid;
         Ok(())
@@ -616,11 +616,11 @@ pub fn answer_dialog(
     text: Option<&str>,
     until: std::time::Instant,
 ) -> Result<Value> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         mac::answer_dialog(pid, accept, text, until)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = (pid, accept, text, until);
         Err(unsupported())
@@ -629,11 +629,11 @@ pub fn answer_dialog(
 
 /// Every tab and popup window, and what the one in front shows.
 pub fn tabs(pid: i32) -> Result<Value> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         mac::tabs(pid)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = pid;
         Err(unsupported())
@@ -642,11 +642,11 @@ pub fn tabs(pid: i32) -> Result<Value> {
 
 /// Brings a tab or a popup window to the front, giving up at `until`.
 pub fn switch_tab(pid: i32, index: usize, until: std::time::Instant) -> Result<Value> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         mac::switch_tab(pid, index, until)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = (pid, index, until);
         Err(unsupported())
@@ -656,11 +656,11 @@ pub fn switch_tab(pid: i32, index: usize, until: std::time::Instant) -> Result<V
 /// Closes a tab or a popup window with its own close button, giving up at
 /// `until`.
 pub fn close_tab(pid: i32, index: Option<usize>, until: std::time::Instant) -> Result<Value> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         mac::close_tab(pid, index, until)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = (pid, index, until);
         Err(unsupported())
@@ -673,11 +673,11 @@ pub fn history(
     command: crate::browser_page::History,
     until: std::time::Instant,
 ) -> Result<Value> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         mac::history(pid, command, until)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = (pid, command, until);
         Err(unsupported())
@@ -709,11 +709,11 @@ fn awaited_pages() -> Option<usize> {
 /// What the tab in front shows, or `None` when `until` came before that was
 /// read.
 pub fn sight(pid: i32, until: std::time::Instant) -> Result<Option<crate::browser_page::Sight>> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         mac::sight(pid, until)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = (pid, until);
         Err(unsupported())
@@ -723,13 +723,13 @@ pub fn sight(pid: i32, until: std::time::Instant) -> Result<Option<crate::browse
 /// The tabs before a URL is handed to the browser, held until its new tab is
 /// there: which are not new then, and the one in front with its close button.
 pub struct Opening {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     active: mac::Handle,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     close: Option<mac::Handle>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     before: Vec<mac::Handle>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     patience: std::time::Duration,
 }
 
@@ -753,11 +753,11 @@ pub fn opening(
     patience: std::time::Duration,
     until: std::time::Instant,
 ) -> Result<Opening> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         mac::opening(pid, patience, until)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = (pid, patience, until);
         Err(unsupported())
@@ -768,11 +768,11 @@ pub fn opening(
 /// replaces with that tab's own close button if `close`, and looks at what
 /// the new one shows. Each step gives up at `until`.
 pub fn opened(pid: i32, opening: Opening, close: bool, until: std::time::Instant) -> Opened {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         mac::opened(pid, opening, close, until)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = (pid, opening, close, until);
         Opened {
@@ -801,11 +801,11 @@ pub struct ScreenLayout {
 }
 
 pub fn screen_layout(pid: i32, refs: bool) -> Result<ScreenLayout> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         mac::screen_layout(pid, refs)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = (pid, refs);
         Err(unsupported())
@@ -814,6 +814,11 @@ pub fn screen_layout(pid: i32, refs: bool) -> Result<ScreenLayout> {
 
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(windows)]
+#[path = "native_input/windows.rs"]
+mod mac;
+#[cfg(windows)]
+pub(crate) use mac::{browser_windows, desktop_allowed};
 
 #[cfg(test)]
 mod tests;

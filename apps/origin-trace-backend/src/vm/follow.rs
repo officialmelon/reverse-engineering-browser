@@ -12,6 +12,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+#[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
 
 /// How often the manifest is looked at.
@@ -25,14 +26,23 @@ pub fn follow(root: &Path, event_store: &Path, owner: i32) -> std::io::Result<()
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
+    #[cfg(unix)]
     let mut stop = runtime.block_on(async { signal(SignalKind::terminate()) })?;
+    #[cfg(windows)]
+    let mut stop = runtime.block_on(async { tokio::signal::windows::ctrl_c() })?;
+    #[cfg(windows)]
+    let watched = crate::platform::windows::Watched::new(owner as u32);
+    #[cfg(windows)]
+    let running = || watched.as_ref().is_some_and(|owner| owner.alive());
+    #[cfg(unix)]
+    let running = || unsafe { libc::getppid() } == owner;
     let report = |outcome| {
         if let Some(Err(error)) = outcome {
             eprintln!("VM analysis failed: {error}");
         }
     };
     let mut follower = Follower::new(root, event_store);
-    while unsafe { libc::getppid() } == owner {
+    while running() {
         report(follower.look());
         let told = async { tokio::time::timeout(LOOK_EVERY, stop.recv()).await };
         if runtime.block_on(told).is_ok() {
@@ -54,9 +64,7 @@ struct Follower {
 }
 
 fn stamp(path: &Path) -> Option<Stamp> {
-    std::fs::metadata(path)
-        .ok()
-        .map(|metadata| Stamp::of(&metadata))
+    Stamp::of_path(path).ok()
 }
 
 impl Follower {

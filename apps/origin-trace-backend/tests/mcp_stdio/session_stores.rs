@@ -2,6 +2,7 @@
 //! (protocol/http-api.md#which-stores-a-session-uses), through the real
 //! launcher and backend in an app bundle of their own and under a HOME of
 //! their own, with stand-ins for the other helpers.
+#[cfg(unix)]
 use crate::real_launcher::{executable, older_brave, stand_ins};
 use crate::support::{Mcp, repo_path, tool_text};
 use serde_json::{Value, json};

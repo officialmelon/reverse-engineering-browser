@@ -271,9 +271,15 @@ fn key(metadata: &std::fs::Metadata) -> Key {
             metadata.ino(),
         )
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        (metadata.len(), 0, 0, 0)
+        use std::os::windows::fs::MetadataExt;
+        (
+            metadata.len(),
+            metadata.last_write_time() as i64,
+            0,
+            metadata.creation_time(),
+        )
     }
 }
 
@@ -294,9 +300,16 @@ fn stamp(metadata: &std::fs::Metadata) -> Stamp {
             metadata.ctime_nsec(),
         )
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        (metadata.len(), 0, 0, 0, 0)
+        use std::os::windows::fs::MetadataExt;
+        (
+            metadata.len(),
+            metadata.last_write_time() as i64,
+            0,
+            metadata.creation_time() as i64,
+            0,
+        )
     }
 }
 
@@ -664,9 +677,10 @@ pub fn read(artifacts: &Path, verify: bool, deadline: Instant) -> Store {
             use std::os::unix::fs::MetadataExt;
             (metadata.dev(), metadata.ino())
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         {
-            (0, 0)
+            crate::platform::windows::path_info(&path)
+                .map_or((0, 0), |found| (found.dev, found.ino))
         }
     };
     let blobs = std::fs::metadata(artifacts.join(BLOB_DIRECTORY))

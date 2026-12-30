@@ -81,6 +81,7 @@ async fn from_replay(app: &App, route: &str, query: &str, schema: &str) -> Value
     answer
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_replay_of_a_light_recording_is_read_with_its_steps_and_says_what_it_is() {
     let disk = Disk::new();

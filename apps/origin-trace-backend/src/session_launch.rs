@@ -198,15 +198,9 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
         let _ = std::fs::remove_dir_all(&agent);
     })?;
     let log_file = agent.join("launch.log");
-    let log = {
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&log_file)
-            .map_err(|error| format!("Cannot create the launch log: {error}"))?
-    };
+    let log = crate::platform::private(std::fs::OpenOptions::new().create_new(true).write(true))
+        .open(&log_file)
+        .map_err(|error| format!("Cannot create the launch log: {error}"))?;
     {
         // The named options lead the log, so what this session was asked for
         // is visible beside what the launcher reports it passed to Brave.
@@ -228,8 +222,21 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
         .clone()
         .or_else(|| std::env::var_os("REB_BRAVE_BINARY").map(PathBuf::from))
         .or(kit.brave);
+    // A session opens the browser's window on the desktop.
+    #[cfg(windows)]
+    if std::env::var_os("REB_NO_DESKTOP").is_some() {
+        return Err("REB_NO_DESKTOP is set, so no browser is started".to_owned());
+    }
+    #[cfg(unix)]
     let mut command = Command::new("/bin/bash");
+    #[cfg(unix)]
     command.arg(&kit.script);
+    #[cfg(windows)]
+    let mut command = Command::new("powershell.exe");
+    #[cfg(windows)]
+    command
+        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&kit.script);
     // The packaged app's embedded handshake and any inherited capture switch
     // must not leak into a session whose options were named explicitly.
     for name in [
@@ -422,18 +429,24 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
         .build()
         .map_err(|error| error.to_string())?;
     let mut read = std::fs::File::open(&log_file).map_err(|error| error.to_string())?;
-    {
-        use std::os::unix::process::CommandExt;
-        // Its own process group keeps the session alive when the caller's
-        // terminal or MCP client sends a signal to its group.
-        command.process_group(0);
-    }
+    // Its own process group keeps the session alive when the caller's
+    // terminal or MCP client sends a signal to its group.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(
+        &mut command,
+        crate::platform::windows::CREATE_NO_WINDOW
+            | crate::platform::windows::CREATE_NEW_PROCESS_GROUP,
+    );
     let mut child = command
         .stdin(Stdio::null())
         .stdout(output)
         .stderr(log)
         .spawn()
         .map_err(|error| format!("Cannot run {}: {error}", kit.script.display()))?;
+    #[cfg(windows)]
+    let group = crate::platform::windows::Group::attach(child.id());
     let deadline = Instant::now() + Duration::from_secs(options.timeout());
     let mut bytes = Vec::new();
     let mut ready_id = None;
@@ -443,7 +456,7 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
         if let Some(cause) = failure(&text) {
             // The launcher is already exiting; let its cleanup finish first.
             if !exited(&mut child, Duration::from_secs(15)) {
-                stop(&mut child);
+                stop(&mut child, #[cfg(windows)] &group);
             }
             return Err(format!(
                 "The live session did not start: {}",
@@ -487,7 +500,7 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
             }
         }
         if Instant::now() >= deadline {
-            stop(&mut child);
+            stop(&mut child, #[cfg(windows)] &group);
             return Err(format!(
                 "The live session was not ready within {} and was stopped.",
                 plural(options.timeout(), "second", "seconds")

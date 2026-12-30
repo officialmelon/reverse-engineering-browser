@@ -31,7 +31,7 @@ pub(crate) fn observed_identity(path: &Path, follow: bool) -> String {
         path.symlink_metadata()
     };
     let stat = match &metadata {
-        Ok(metadata) => metadata_identity(metadata),
+        Ok(metadata) => metadata_identity(path, follow, metadata),
         Err(error) => format!("missing:{:?}", error.kind()),
     };
     let digest = match &metadata {
@@ -72,7 +72,7 @@ fn remembered_digest(
     let (size, modified, changed) = (
         metadata.len(),
         metadata.modified().ok(),
-        change_time(metadata),
+        change_time(path, follow, metadata),
     );
     let key = (path.to_path_buf(), follow);
     {
@@ -114,25 +114,43 @@ fn remembered_digest(
     digest
 }
 
-fn change_time(metadata: &std::fs::Metadata) -> Option<std::time::SystemTime> {
+#[cfg(windows)]
+fn info(path: &Path, follow: bool) -> std::io::Result<crate::platform::windows::Info> {
+    if follow {
+        crate::platform::windows::followed_info(path)
+    } else {
+        crate::platform::windows::path_info(path)
+    }
+}
+
+fn change_time(
+    path: &Path,
+    follow: bool,
+    metadata: &std::fs::Metadata,
+) -> Option<std::time::SystemTime> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        let _ = (path, follow);
         let seconds = u64::try_from(metadata.ctime()).ok()?;
         let nanos = u32::try_from(metadata.ctime_nsec()).ok()?;
         std::time::UNIX_EPOCH.checked_add(std::time::Duration::new(seconds, nanos))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        // No change time: the latest of creation and modification stands in.
-        metadata.created().ok().max(metadata.modified().ok())
+        /// 100 ns ticks from 1601 to 1970.
+        const EPOCH: i64 = 116_444_736_000_000_000;
+        let _ = metadata;
+        let ticks = u64::try_from(info(path, follow).ok()?.ctime.checked_sub(EPOCH)?).ok()?;
+        std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_nanos(ticks.checked_mul(100)?))
     }
 }
 
-fn metadata_identity(metadata: &std::fs::Metadata) -> String {
+fn metadata_identity(path: &Path, follow: bool, metadata: &std::fs::Metadata) -> String {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        let _ = (path, follow);
         format!(
             "{}:{}:{}:{}",
             metadata.dev(),
@@ -141,9 +159,12 @@ fn metadata_identity(metadata: &std::fs::Metadata) -> String {
             metadata.ctime_nsec()
         )
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        format!("{:?}", metadata.created())
+        match info(path, follow) {
+            Ok(info) => format!("{}:{}:{}", info.dev, info.ino, info.ctime),
+            Err(error) => format!("{:?}:{:?}", metadata.created(), error.kind()),
+        }
     }
 }
 

@@ -165,12 +165,23 @@ impl Analyst {
             "build/reb-analyst-runner",
         );
         let directory = options.ui_root();
+        // Node's permission check refuses a path that leads through a
+        // junction, and does not take the `\\?\` form `canonicalize` returns.
+        #[cfg(windows)]
+        let directory = directory
+            .canonicalize()
+            .ok()
+            .and_then(|real| {
+                let plain = real.to_str()?.strip_prefix(r"\\?\")?;
+                (!plain.starts_with("UNC\\")).then(|| std::path::PathBuf::from(plain))
+            })
+            .unwrap_or(directory);
         let (executable, is_native) = if worker::executable(&native) {
             (Some(native), true)
         } else {
             let node = std::env::var_os("PATH").and_then(|paths| {
                 std::env::split_paths(&paths)
-                    .map(|directory| directory.join("node"))
+                    .map(|directory| directory.join(format!("node{}", std::env::consts::EXE_SUFFIX)))
                     .find(|path| worker::executable(path))
             });
             let available = tokio::time::timeout(
@@ -300,6 +311,11 @@ impl Analyst {
             .env("LANG", "C")
             .env("LC_ALL", "C")
             .env("TZ", "UTC");
+        // Windows programs need it to load system libraries.
+        #[cfg(windows)]
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            command.env("SystemRoot", root);
+        }
         #[cfg(unix)]
         {
             command.process_group(0);

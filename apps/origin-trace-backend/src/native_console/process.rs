@@ -10,7 +10,6 @@ use serde_json::Value;
 use std::{
     collections::BTreeSet,
     io::{Read, Write},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
@@ -24,57 +23,78 @@ use tokio::{
 // stops only the immediate process and can leave renderer/profile owners alive.
 pub(super) struct OwnedProcess {
     pub(super) child: Child,
+    #[cfg(unix)]
     group: i32,
+    #[cfg(windows)]
+    group: crate::platform::windows::Group,
 }
 impl OwnedProcess {
     pub(super) fn spawn(command: &mut Command) -> Result<Self> {
+        command.kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
+        #[cfg(windows)]
+        command.creation_flags(
+            crate::platform::windows::CREATE_NO_WINDOW
+                | crate::platform::windows::CREATE_NEW_PROCESS_GROUP,
+        );
         let child = command
-            .kill_on_drop(true)
-            .process_group(0)
             .spawn()
             .map_err(|_| {
                 Error::new(503, "Native console process could not start")
                     .with_code(Code::DependencyUnavailable)
             })?;
+        #[cfg(unix)]
         let group = i32::try_from(
             child
                 .id()
                 .ok_or_else(|| Error::new(503, "Native process ID unavailable"))?,
         )
         .map_err(|_| Error::new(503, "Native process ID is out of range"))?;
+        #[cfg(windows)]
+        let group = crate::platform::windows::Group::attach(
+            child
+                .id()
+                .ok_or_else(|| Error::new(503, "Native process ID unavailable"))?,
+        );
         Ok(Self { child, group })
     }
     pub(super) async fn stop(&mut self) {
+        self.kill_group();
+        let _ = self.child.start_kill();
+        let _ = self.child.wait().await;
+        #[cfg(unix)]
+        {
+            self.group = 0;
+        }
+    }
+}
+impl OwnedProcess {
+    fn kill_group(&self) {
+        #[cfg(unix)]
         if self.group > 0 {
             unsafe {
                 libc::kill(-self.group, libc::SIGKILL);
             }
         }
-        let _ = self.child.start_kill();
-        let _ = self.child.wait().await;
-        self.group = 0;
+        #[cfg(windows)]
+        self.group.kill();
     }
 }
 impl Drop for OwnedProcess {
     fn drop(&mut self) {
-        if self.group > 0 {
-            unsafe {
-                libc::kill(-self.group, libc::SIGKILL);
-            }
-        }
+        self.kill_group();
     }
 }
 
 impl Inner {
     pub(super) async fn spawn_bridge(&self, directory: &Path) -> Result<BridgeProcess> {
         let mut random = [0u8; 40];
-        std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+        crate::platform::random(&mut random)?;
         let token = directory.join("token");
-        let mut token_file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&token)?;
+        let mut token_file =
+            crate::platform::private(std::fs::OpenOptions::new().write(true).create_new(true))
+                .open(&token)?;
         token_file.write_all(format!("{}\n", hex::encode(&random[..32])).as_bytes())?;
         let id = u64::from_le_bytes(random[32..].try_into().unwrap())
             .max(1)

@@ -12,9 +12,21 @@ use tokio::{
 
 // Workers own a process group. Cancellation and dropped futures must also stop
 // descendants that inherited stdout, not leave the pipe reader alive forever.
+#[cfg(unix)]
 pub(crate) struct ProcessGroup(pub(crate) u32);
+#[cfg(windows)]
+pub(crate) struct ProcessGroup(crate::platform::windows::Group);
+/// The group of a child spawned with `process_group(0)`, or its job object.
+pub(crate) fn group_of(pid: u32) -> ProcessGroup {
+    #[cfg(unix)]
+    return ProcessGroup(pid);
+    #[cfg(windows)]
+    return ProcessGroup(crate::platform::windows::Group::attach(pid));
+}
 impl Drop for ProcessGroup {
     fn drop(&mut self) {
+        #[cfg(windows)]
+        self.0.kill();
         #[cfg(unix)]
         if self.0 <= i32::MAX as u32 {
             unsafe {
@@ -142,7 +154,7 @@ pub async fn run_cancel(
         Error::new(503, format!("Worker could not start: {e}"))
             .with_code(Code::DependencyUnavailable)
     })?;
-    let _group = ProcessGroup(
+    let _group = group_of(
         child
             .id()
             .ok_or_else(|| Error::new(503, "Worker process is unavailable"))?,
@@ -192,7 +204,7 @@ pub async fn run_cancel(
             stderr,
             success: status.success(),
             exit_code: status.code(),
-            signal: std::os::unix::process::ExitStatusExt::signal(&status),
+            signal: crate::platform::exit_signal(&status),
             duration_us: started
                 .elapsed()
                 .as_micros()

@@ -115,7 +115,7 @@ fn open_case(folder: &Path) -> Option<Case> {
     let name = name.strip_prefix("dispatch-").unwrap_or("");
     let open = || {
         let scratch = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(folder, scratch.path().join("recording")).unwrap();
+        symlink_folder(folder, scratch.path().join("recording")).unwrap();
         let recording = Recording::open(scratch.path()).unwrap().unwrap();
         let codes = Arc::new(CodeCache::new());
         let reader = StreamReader::open(&recording, scratch.path(), 1, codes).unwrap();
@@ -318,3 +318,9 @@ fn the_recordings_name_every_dispatcher_and_the_order_of_its_handlers() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[cfg(unix)]
+use std::os::unix::fs::symlink as symlink_folder;
+/// Needs Developer Mode or an elevated shell.
+#[cfg(windows)]
+use std::os::windows::fs::symlink_dir as symlink_folder;

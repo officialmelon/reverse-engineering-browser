@@ -10,7 +10,6 @@ use std::{
     fs::File,
     io::{self, Write},
     ops::{Deref, DerefMut},
-    os::fd::AsRawFd,
     ptr::NonNull,
 };
 
@@ -28,6 +27,68 @@ unsafe impl Plain for u64 {}
 unsafe impl Plain for i64 {}
 unsafe impl Plain for super::value::Value {}
 
+#[cfg(unix)]
+fn map_file(file: &File, bytes: usize) -> io::Result<*mut std::ffi::c_void> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the bytes were written to a file nobody else can name.
+    let at = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            bytes,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            file.as_raw_fd(),
+            0,
+        )
+    };
+    if at == libc::MAP_FAILED {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(at.cast())
+}
+
+#[cfg(unix)]
+unsafe fn unmap(at: *mut std::ffi::c_void, bytes: usize) {
+    unsafe { libc::munmap(at.cast(), bytes) };
+}
+
+#[cfg(windows)]
+fn map_file(file: &File, bytes: usize) -> io::Result<*mut std::ffi::c_void> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Memory::{
+        CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE,
+    };
+    let size = bytes as u64;
+    // SAFETY: an open file that holds `bytes` bytes, and no name to share it.
+    let mapping = unsafe {
+        CreateFileMappingW(
+            file.as_raw_handle(),
+            std::ptr::null(),
+            PAGE_READWRITE,
+            (size >> 32) as u32,
+            size as u32,
+            std::ptr::null(),
+        )
+    };
+    if mapping.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the mapping just made; the view keeps it after its handle closes.
+    let view = unsafe { MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, bytes) };
+    let failed = view.Value.is_null().then(io::Error::last_os_error);
+    crate::platform::windows::close(mapping);
+    match failed {
+        Some(error) => Err(error),
+        None => Ok(view.Value),
+    }
+}
+
+#[cfg(windows)]
+unsafe fn unmap(at: *mut std::ffi::c_void, _bytes: usize) {
+    use windows_sys::Win32::System::Memory::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
+    unsafe { UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: at }) };
+}
+
 fn as_bytes<T: Plain>(items: &[T]) -> &[u8] {
     // SAFETY: a `Plain` number is all of its bytes.
     unsafe { std::slice::from_raw_parts(items.as_ptr().cast(), std::mem::size_of_val(items)) }
@@ -44,7 +105,7 @@ unsafe impl<T: Plain> Sync for Mapped<T> {}
 impl<T> Drop for Mapped<T> {
     fn drop(&mut self) {
         // SAFETY: the range `map` returned, unmapped once.
-        unsafe { libc::munmap(self.at.as_ptr().cast(), self.len * size_of::<T>()) };
+        unsafe { unmap(self.at.as_ptr().cast(), self.len * size_of::<T>()) };
     }
 }
 
@@ -75,20 +136,7 @@ impl<T: Plain> Column<T> {
     }
 
     fn map(file: &File, len: usize) -> io::Result<Self> {
-        // SAFETY: `len` items were written to a file nobody else can name.
-        let at = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                len * size_of::<T>(),
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED,
-                file.as_raw_fd(),
-                0,
-            )
-        };
-        if at == libc::MAP_FAILED {
-            return Err(io::Error::last_os_error());
-        }
+        let at = map_file(file, len * size_of::<T>())?;
         let at = NonNull::new(at.cast()).ok_or_else(|| io::Error::other("no mapping"))?;
         Ok(Self(Store::File(Mapped { at, len })))
     }

@@ -146,6 +146,7 @@ fn call_sites_leave_out_every_read_and_ladder() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn the_prepared_file_is_private_and_the_input_unchanged() {
     use std::os::unix::fs::PermissionsExt;

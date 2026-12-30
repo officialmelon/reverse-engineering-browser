@@ -93,12 +93,7 @@ pub struct Stores<'a> {
 pub(super) fn read_regular(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
     let mut options = OpenOptions::new();
     options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let file = match options.open(path) {
+    let file = match crate::platform::open_nofollow(&options, path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("it cannot be opened ({})", error.kind())),
@@ -166,6 +161,7 @@ fn clears(path: &Path) -> Option<Clears> {
 /// holds it, and is released at once.
 #[cfg(unix)]
 pub fn writer_active(lock: &Path) -> Option<bool> {
+    #[cfg(unix)]
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
     let file = OpenOptions::new()
@@ -185,9 +181,9 @@ pub fn writer_active(lock: &Path) -> Option<bool> {
     (std::io::Error::last_os_error().raw_os_error() == Some(libc::EWOULDBLOCK)).then_some(true)
 }
 
-#[cfg(not(unix))]
-pub(super) fn writer_active(_lock: &Path) -> Option<bool> {
-    None
+#[cfg(windows)]
+pub fn writer_active(lock: &Path) -> Option<bool> {
+    crate::platform::windows::writer_holds(lock)
 }
 
 /// A receiver writes an open stream to `artifact-<id>.part` in the store
@@ -295,19 +291,15 @@ pub fn journal_clear(store: &Path, entry: &Value) -> std::io::Result<()> {
     let path = sidecar_path(store, CLEAR_JOURNAL_SUFFIX);
     let mut options = OpenOptions::new();
     options.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    let mut file: File = options.open(&path)?;
+    crate::platform::private(&mut options);
+    let mut file: File = crate::platform::open_nofollow(&options, &path)?;
     let mut line = serde_json::to_vec(entry).map_err(std::io::Error::other)?;
     line.push(b'\n');
     file.write_all(&line)?;
     durable(&file)?;
     // The directory entry of a new journal must survive too.
     if let Some(parent) = path.parent() {
-        durable(&File::open(parent)?)?;
+        crate::platform::sync_directory(parent)?;
     }
     Ok(())
 }
@@ -316,6 +308,7 @@ pub fn journal_clear(store: &Path, entry: &Value) -> std::io::Result<()> {
 fn durable(file: &File) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     {
+        #[cfg(unix)]
         use std::os::fd::AsRawFd;
         // SAFETY: the descriptor is open for the call.
         if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) } == 0 {
@@ -329,6 +322,7 @@ fn durable(file: &File) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use std::io::Write;
+    #[cfg(unix)]
     use std::os::fd::AsRawFd;
 
     fn hold(path: &Path) -> File {
@@ -338,6 +332,9 @@ mod tests {
             .write(true)
             .open(path)
             .unwrap();
+        #[cfg(windows)]
+        crate::platform::windows::lock(&file, true, false).unwrap();
+        #[cfg(unix)]
         // SAFETY: the descriptor is open for the call.
         assert_eq!(
             unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
@@ -460,6 +457,7 @@ mod tests {
         assert!(clears(&journal).unwrap().damaged);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_stop_record_is_never_read_through_a_link_or_past_its_limit() {
         let directory = tempfile::tempdir().unwrap();

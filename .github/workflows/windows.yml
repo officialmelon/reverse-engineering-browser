@@ -1,0 +1,164 @@
+name: Windows x64
+
+on:
+  push:
+    branches: [main, windows-x64-port]
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+      - "browser/**"
+      - ".github/workflows/windows-brave.yml"
+      - ".github/actions/windows-brave-stage/**"
+      - "scripts/windows/build-brave*"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TARGET_DIR: D:\t
+
+jobs:
+  tools:
+    name: C++ tools and services
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake -S . -B build/windows -A x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build/windows --config Release --parallel
+          exit $LASTEXITCODE
+      - name: Test
+        run: ctest --test-dir build/windows -C Release --output-on-failure
+      - name: Test the practice targets
+        run: node apps/practice-targets/check.mjs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-tools
+          path: build/windows/bin/*.exe
+          retention-days: 2
+          if-no-files-found: error
+
+  backend:
+    name: Rust backend
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - name: Use the current Rust
+        shell: pwsh
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            D:\t
+          key: windows-rust-${{ hashFiles('apps/**/Cargo.lock') }}
+      - name: Build
+        shell: pwsh
+        run: |
+          foreach ($crate in 'deobfuscator-worker', 'origin-trace-backend') {
+            cargo build --release --locked --manifest-path "apps/$crate/Cargo.toml"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          # Where the backend's tests look for the worker of a checkout.
+          New-Item -ItemType Directory -Force build/windows/bin | Out-Null
+          Copy-Item D:\t\release\reb-deobfuscator-worker.exe build/windows/bin
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-backend
+          path: D:\t\release\*.exe
+          retention-days: 2
+          if-no-files-found: error
+      # One thread for the library: side by side, its workers can run a small
+      # machine out of memory.
+      - name: Test
+        shell: pwsh
+        env:
+          REB_NO_DESKTOP: "1"
+        run: |
+          $failed = 0
+          cargo test --release --locked --manifest-path apps/deobfuscator-worker/Cargo.toml
+          if ($LASTEXITCODE) { $failed = 1 }
+          cargo test --release --locked --manifest-path apps/js-lexer/Cargo.toml
+          if ($LASTEXITCODE) { $failed = 1 }
+          cargo test --release --locked --manifest-path apps/origin-trace-backend/Cargo.toml --lib -- --test-threads=1
+          if ($LASTEXITCODE) { $failed = 1 }
+          cargo test --release --locked --no-fail-fast --manifest-path apps/origin-trace-backend/Cargo.toml --bins --test '*'
+          if ($LASTEXITCODE) { $failed = 1 }
+          exit $failed
+
+  # The only place where a test may open a browser and use the mouse.
+  desktop:
+    name: Drive a real browser window
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Use the current Rust
+        shell: pwsh
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+      - name: Test
+        shell: pwsh
+        env:
+          REB_DESKTOP_TESTS: "1"
+        run: cargo test --release --locked --manifest-path apps/origin-trace-backend/Cargo.toml --lib -- --ignored --exact native_input::mac::desktop_tests::drives_a_real_browser --nocapture
+
+  package:
+    name: Package without the browser
+    needs: [tools, backend]
+    # The programs are worth having even while a test still fails.
+    if: ${{ !cancelled() }}
+    runs-on: windows-2025-vs2026
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-tools
+          path: tools-bin
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-backend
+          path: backend-bin
+      - name: Assemble
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = 'dist/reverse-engineering-browser'
+          New-Item -ItemType Directory -Force "$out/bin", "$out/skills" | Out-Null
+          Copy-Item tools-bin/*.exe, backend-bin/*.exe "$out/bin"
+          # What a replay is started with.
+          foreach ($name in 'replay-recording', 'replay_windows', 'replay_values', 'vm_states') {
+            Copy-Item "tools/$name.py" "$out/bin"
+          }
+          Copy-Item -Recurse apps/research-ui "$out/research-ui"
+          Remove-Item -Recurse -Force "$out/research-ui/macos"
+          foreach ($name in 'run-live-session.ps1', 'start.ps1', 'Start.cmd') { Copy-Item "scripts/windows/$name" $out }
+          Copy-Item -Recurse apps/practice-targets "$out/practice-targets"
+          Copy-Item -Recurse .agents/skills/reb-reverse-target "$out/skills/reb-reverse-target"
+          Copy-Item docs/development/windows.md "$out/README.md"
+          Copy-Item SAFETY.md $out
+          foreach ($name in 'reb-event-broker', 'reb-artifact-receiver', 'reb-recorder', 'reb-decoder',
+              'origin-trace-backend', 'origin-trace-vm', 'reb-api', 'reb-deobfuscator-worker') {
+            if (-not (Test-Path "$out/bin/$name.exe")) { throw "The package has no $name.exe" }
+          }
+          & "$out/bin/reb-api.exe" --help | Out-Null
+          if ($LASTEXITCODE) { throw 'The packaged reb-api does not start.' }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: origin-trace-windows-x64
+          path: dist/
+          if-no-files-found: error

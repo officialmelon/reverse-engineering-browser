@@ -13,7 +13,6 @@ use crate::{
 };
 use std::{
     fs::{DirBuilder, File, OpenOptions, TryLockError},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::Path,
     time::{Duration, Instant},
 };
@@ -62,7 +61,7 @@ pub fn sources(session: &Path, recordings: &Service) -> Option<u32> {
 pub fn lock(session: &Path) -> Result<Option<File>> {
     let folder = session.join(replays::FOLDER);
     let open = || {
-        match DirBuilder::new().mode(0o700).create(&folder) {
+        match crate::platform::private_dir(&mut DirBuilder::new()).create(&folder) {
             Err(why) if why.kind() != std::io::ErrorKind::AlreadyExists => return Err(why),
             _ => {}
         }
@@ -73,13 +72,10 @@ pub fn lock(session: &Path) -> Result<Option<File>> {
                 folder.display()
             )));
         }
-        OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-            .open(folder.join(LOCK))
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(false);
+        crate::platform::private(&mut options);
+        crate::platform::open_nofollow(&options, &folder.join(LOCK))
     };
     let failed =
         |why: std::io::Error| Error::new(500, format!("The replays of this session: {why}"));

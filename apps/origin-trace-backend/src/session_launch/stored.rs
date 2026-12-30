@@ -30,7 +30,13 @@ impl Drop for Owned {
     fn drop(&mut self) {
         if let Some(mut child) = self.0.take() {
             // It ends a replay it runs before it goes, so it is asked and not killed.
-            unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+            #[cfg(unix)]
+            unsafe {
+                libc::kill(child.id() as i32, libc::SIGTERM)
+            };
+            // Its replay programs are in jobs of their own.
+            #[cfg(windows)]
+            let _ = child.kill();
             std::thread::spawn(move || child.wait());
         }
     }
@@ -101,11 +107,15 @@ impl Started {
             command.arg("--replay-browser").arg(browser);
         }
         command.env_remove("REB_BRAVE_BINARY");
-        {
-            use std::os::unix::process::CommandExt;
-            // A signal to the client's process group is not for it.
-            command.process_group(0);
-        }
+        // A signal to the client's process group is not for it.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(
+            &mut command,
+            crate::platform::windows::CREATE_NO_WINDOW
+                | crate::platform::windows::CREATE_NEW_PROCESS_GROUP,
+        );
         let log = own.join("stored.log");
         let output = std::fs::File::create(&log).map_err(|error| error.to_string())?;
         let child = command

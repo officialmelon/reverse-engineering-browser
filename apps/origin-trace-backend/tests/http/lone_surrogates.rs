@@ -7,9 +7,9 @@
 //! sequence (protocol/native-compiled-scripts-v3.md), which is not valid
 //! UTF-8. Every reader of such an artifact shows U+FFFD for it and says so,
 //! never changing the stored bytes or their digest.
-use crate::support::source_facts::{
-    put_source_facts_artifact, source_facts_document, source_facts_worker,
-};
+#[cfg(unix)]
+use crate::support::source_facts::source_facts_worker;
+use crate::support::source_facts::{put_source_facts_artifact, source_facts_document};
 use crate::support::{Server, assert_contract_response};
 use serde_json::{Value, json};
 

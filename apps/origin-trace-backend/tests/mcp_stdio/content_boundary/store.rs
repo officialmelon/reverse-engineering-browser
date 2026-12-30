@@ -240,11 +240,10 @@ impl Capture {
 
 /// What the evidence export and the signal profile read need beside the stores.
 fn sidecars(root: &std::path::Path) {
-    use std::os::unix::fs::PermissionsExt;
     for guard in ["events.jsonl.reb-lock-v1", "artifacts/evidence.reb-lock-v1"] {
         let guard = root.join(guard);
         std::fs::write(&guard, b"REB_EVIDENCE_GUARD_V1\n").unwrap();
-        std::fs::set_permissions(&guard, std::fs::Permissions::from_mode(0o600)).unwrap();
+        origin_trace_backend::platform::set_mode(&guard, 0o600).unwrap();
     }
     let event = |sequence: &str| json!({"process_id": 7, "sequence_number": sequence});
     let profile = json!({"protocol_version": 1, "document_kind": "request-signal-profile",

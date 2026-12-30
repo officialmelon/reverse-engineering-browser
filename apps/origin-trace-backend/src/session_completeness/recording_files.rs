@@ -93,9 +93,7 @@ fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 fn stamp(path: &Path) -> Option<Stamp> {
-    std::fs::metadata(path)
-        .ok()
-        .map(|metadata| Stamp::of(&metadata))
+    Stamp::of_path(path).ok()
 }
 
 /// The manifest at `path`, or none when it is missing or does not read, which
@@ -220,7 +218,7 @@ impl Look<'_> {
 
     /// Looks at the header of a chunk file, unless it is the file it was.
     fn chunk(&mut self, path: &Path, number: u64) -> std::io::Result<()> {
-        let now = Stamp::of(&std::fs::metadata(path)?);
+        let now = Stamp::of_path(path)?;
         let held = self.seen.get(path);
         if held.is_some_and(|held| held.chunk.stamp == now) {
             return Ok(());

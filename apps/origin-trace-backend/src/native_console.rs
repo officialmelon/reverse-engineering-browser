@@ -44,7 +44,6 @@ use session::{ConsoleDir, Session};
 use std::{
     collections::BTreeSet,
     io::Read,
-    os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::Stdio,
     sync::{Arc, atomic::AtomicBool},
@@ -608,7 +607,7 @@ impl Inner {
         // authenticated wire connection. Requests and handles from before Stop
         // cannot become valid again after reconnecting to the capture browser.
         let mut random = [0u8; 8];
-        std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+        crate::platform::random(&mut random)?;
         let next = u64::from_le_bytes(random).max(1).to_string();
         if next == session.id {
             return Err(Error::conflict("Console identity collision; connect again"));
@@ -624,10 +623,7 @@ impl Inner {
         Ok((*session, listing))
     }
     async fn launch(&self, address: &str, document_start: bool) -> Result<Session> {
-        let directory = tempfile::Builder::new()
-            .prefix("reb-console.")
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir_in("/tmp")?;
+        let directory = console_folder("reb-console.")?;
         let bridge = self.spawn_bridge(directory.path()).await?;
         let mut browser = Command::new(self.browser.as_ref().unwrap());
         browser
@@ -832,4 +828,19 @@ fn validate_command(command: &Value) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// A short private folder for a Console transport. A Unix socket path is
+/// limited, so it is under the temporary folder.
+pub(crate) fn console_folder(prefix: &str) -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(prefix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+        builder.tempdir_in("/tmp")
+    }
+    #[cfg(windows)]
+    builder.tempdir()
 }

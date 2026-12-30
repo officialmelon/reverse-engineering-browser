@@ -10,6 +10,17 @@ use std::{sync::atomic::Ordering::Relaxed, time::Duration};
 /// so the crash and the graphs after it would wait on the helper. A process
 /// that is not dumpable is never dumped, so it ends at once and its signal
 /// names the crash.
+#[cfg(windows)]
+pub(super) fn no_core_dump() -> std::io::Result<()> {
+    // No crash dialog or error report that would hold the reply pipe open.
+    // SAFETY: SetErrorMode takes one flags word.
+    unsafe {
+        windows_sys::Win32::System::Diagnostics::Debug::SetErrorMode(0x0001 | 0x0002 | 0x8000);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
 pub(super) fn no_core_dump() -> std::io::Result<()> {
     let none = libc::rlimit {
         rlim_cur: 0,
@@ -38,13 +49,24 @@ pub(super) fn watch_memory() -> std::io::Result<()> {
                 std::thread::sleep(Duration::from_millis(20));
                 if resident_peak() > MEMORY.load(Relaxed) {
                     // SAFETY: _exit ends the process without unwinding or locks.
-                    unsafe { libc::_exit(MEMORY_EXIT) };
+                    #[cfg(unix)]
+                    unsafe {
+                        libc::_exit(MEMORY_EXIT)
+                    };
+                    #[cfg(windows)]
+                    crate::platform::windows::exit_now(MEMORY_EXIT);
                 }
             }
         })
         .map(drop)
 }
 
+#[cfg(windows)]
+fn resident_peak() -> u64 {
+    crate::platform::windows::peak_working_set()
+}
+
+#[cfg(unix)]
 fn resident_peak() -> u64 {
     let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
     // SAFETY: getrusage fills the zeroed struct it is given.

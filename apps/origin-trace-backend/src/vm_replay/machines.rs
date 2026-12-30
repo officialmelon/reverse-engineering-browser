@@ -13,7 +13,6 @@ use serde_json::Value;
 use std::{
     fs::File,
     io::{self, Read},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -28,7 +27,7 @@ const KEPT: usize = 4;
 const SEARCHES: usize = 2;
 
 /// One file as it was when it was read: another one in its place is read again.
-type Stamp = (u64, u64, i64, i64);
+use crate::file_stamp::Stamp;
 
 pub type Found = std::result::Result<Arc<Open>, String>;
 
@@ -130,7 +129,7 @@ impl Machines {
         };
         let file = open_file(&folder.join(STATES)).map_err(missing)?;
         let seen = file.metadata()?;
-        let stamp = (seen.ino(), seen.len(), seen.mtime(), seen.mtime_nsec());
+        let stamp = Stamp::of_file(&file).map_err(missing)?;
         let mut kept = self.kept.lock().unwrap();
         let known = kept
             .iter()

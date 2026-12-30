@@ -15,6 +15,14 @@ pub(crate) const REFUSED: &[u8; 8] = b"REBJSOOM";
 
 /// Drop inherited capabilities before reading any artifact. The worker needs
 /// only its three anonymous pipes, memory, and the already loaded executable.
+#[cfg(windows)]
+pub(crate) fn contain() -> std::io::Result<()> {
+    // std passes a child only the handles it is given, so none are inherited.
+    // See `restrict_worker` for what Windows can and cannot deny.
+    crate::platform::windows::restrict_worker()
+}
+
+#[cfg(unix)]
 pub(crate) fn contain() -> std::io::Result<()> {
     let descriptors = std::fs::read_dir("/dev/fd")?
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok())
@@ -117,7 +125,7 @@ fn contain_network() -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn contain_network() -> std::io::Result<()> {
     Err(std::io::Error::other(
         "Worker sandbox unavailable on this platform",
@@ -154,7 +162,12 @@ fn physical_memory() -> Option<u64> {
     (status == 0 && bytes > 0).then_some(bytes)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn physical_memory() -> Option<u64> {
+    crate::platform::windows::physical_memory()
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 fn physical_memory() -> Option<u64> {
     // SAFETY: sysconf reads process-independent configuration values.
     let (pages, page) = unsafe {
@@ -184,9 +197,21 @@ fn refuse() -> ! {
     report[16..24].copy_from_slice(&WORK.load(Relaxed).to_le_bytes());
     // SAFETY: the fixed buffer is live for the synchronous write. No allocator,
     // locks, formatting, panic hook or destructor runs on this failure path.
+    #[cfg(unix)]
     unsafe {
         libc::write(libc::STDOUT_FILENO, report.as_ptr().cast(), report.len());
         libc::_exit(75);
+    }
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+        // The raw handle of stdout, so no lock or buffer is taken.
+        let mut pipe = std::mem::ManuallyDrop::new(unsafe {
+            std::fs::File::from_raw_handle(std::io::stdout().as_raw_handle())
+        });
+        let _ = pipe.write_all(&report);
+        crate::platform::windows::exit_now(75);
     }
 }
 fn reserve(bytes: usize) {

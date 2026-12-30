@@ -1,6 +1,6 @@
 use crate::error::{Error, Result};
 #[cfg(unix)]
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::{
     fs::{self, File, OpenOptions},
     io::{ErrorKind, Read, Write},
@@ -54,9 +54,7 @@ pub(crate) fn is_read_only(error: &std::io::Error) -> bool {
 pub fn read_private(path: &Path, maximum: usize) -> Result<Option<Vec<u8>>> {
     let mut options = OpenOptions::new();
     options.read(true);
-    #[cfg(unix)]
-    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
-    let file = match options.open(path) {
+    let file = match crate::platform::open_nofollow(&options, path) {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) if error.kind() == ErrorKind::PermissionDenied => {
@@ -102,7 +100,7 @@ pub fn write_private_from(path: &Path, source: &mut dyn Read) -> Result<()> {
         Ok(())
     };
     write(source).map_err(|error| refused(path, "written", error))?;
-    File::open(parent)?.sync_all()?;
+    crate::platform::sync_directory(parent)?;
     Ok(())
 }
 
@@ -150,7 +148,7 @@ impl NoclobberFile {
         self.temporary
             .persist_noclobber(&self.path)
             .map_err(|e| Error::from(e.error))?;
-        File::open(parent)?.sync_all()?;
+        crate::platform::sync_directory(&parent)?;
         Ok(())
     }
 }

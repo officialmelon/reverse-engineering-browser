@@ -11,7 +11,6 @@ use crate::{error::Result, worker};
 use std::{
     ffi::CString,
     io::Write,
-    os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt},
     path::Path,
     sync::{Arc, atomic::Ordering},
     time::Duration,
@@ -122,10 +121,7 @@ impl Inner {
         // Capture paths can exceed sockaddr_un.sun_path, especially beneath
         // macOS Application Support. Publish the binding there, but keep the
         // authenticated socket and token in a short, privately owned directory.
-        let transport = match tempfile::Builder::new()
-            .prefix("reb-console-live.")
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir_in("/tmp")
+        let transport = match super::console_folder("reb-console-live.")
         {
             Ok(directory) => directory,
             Err(_) => {
@@ -201,7 +197,14 @@ pub(super) fn lost_message(why: &str) -> String {
     )
 }
 
+#[cfg(windows)]
 fn private_directory(path: &Path) -> bool {
+    crate::platform::windows::path_info(path).is_ok_and(|found| found.is_dir())
+}
+
+#[cfg(unix)]
+fn private_directory(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
     let Ok(metadata) = std::fs::symlink_metadata(path) else {
         return false;
     };
@@ -220,20 +223,14 @@ fn write_absent(directory: &Path) {
     if path.exists() {
         return;
     }
-    let _ = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
+    let _ = crate::platform::private(std::fs::OpenOptions::new().write(true).create_new(true))
         .open(path);
 }
 
 fn write_binding(directory: &Path, bridge: &BridgeProcess) -> Result<()> {
     let temporary = directory.join(format!("binding.{}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&temporary);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
+    let mut file = crate::platform::private(std::fs::OpenOptions::new().write(true).create_new(true))
         .open(&temporary)?;
     file.write_all(
         format!(
@@ -251,10 +248,22 @@ fn write_binding(directory: &Path, bridge: &BridgeProcess) -> Result<()> {
 
 async fn wait_for_socket(path: &Path) -> bool {
     for _ in 0..100 {
-        if std::fs::metadata(path).is_ok_and(|metadata| metadata.file_type().is_socket()) {
+        if is_socket(path) {
             return true;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     false
+}
+
+fn is_socket(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        std::fs::metadata(path).is_ok_and(|metadata| metadata.file_type().is_socket())
+    }
+    #[cfg(windows)]
+    {
+        crate::platform::windows::is_socket(path)
+    }
 }

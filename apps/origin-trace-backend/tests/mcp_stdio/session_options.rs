@@ -1,5 +1,6 @@
 //! Session start options: named, never inherited, gated by their flags
 //! and by the permission level.
+#[cfg(unix)]
 use crate::support::agent::AgentFixture;
 use crate::support::{Mcp, Server, tool_names, tool_text};
 use serde_json::{Value, json};

@@ -1,7 +1,6 @@
 //! `reb-api session start`, which runs the same launcher as `make live`.
 use super::cli::SessionCommand;
 
-#[cfg(unix)]
 pub(super) async fn run_session(
     command: SessionCommand,
 ) -> Result<i32, Box<dyn std::error::Error>> {
@@ -96,8 +95,4 @@ pub(super) async fn run_session(
             Ok(1)
         }
     }
-}
-#[cfg(not(unix))]
-pub(super) async fn run_session(_: SessionCommand) -> Result<i32, Box<dyn std::error::Error>> {
-    Err("Live sessions start only on macOS and Linux".into())
 }

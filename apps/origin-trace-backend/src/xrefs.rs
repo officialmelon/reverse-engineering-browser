@@ -159,9 +159,8 @@ impl Basis {
         Self {
             manifest: query
                 .reads_manifest()
-                .then(|| std::fs::metadata(stores.artifacts.join("manifest.jsonl")).ok())
-                .flatten()
-                .map(|metadata| Stamp::of(&metadata)),
+                .then(|| Stamp::of_path(&stores.artifacts.join("manifest.jsonl")).ok())
+                .flatten(),
             analysis: handler.and_then(|handler| handler.analysis.clone()),
         }
     }

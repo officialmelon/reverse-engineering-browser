@@ -199,9 +199,11 @@ pub(crate) fn fingerprint(path: &std::path::Path) -> Fingerprint {
         )
     })
 }
-#[cfg(not(unix))]
-pub(crate) fn fingerprint(_: &std::path::Path) -> Fingerprint {
-    None
+#[cfg(windows)]
+pub(crate) fn fingerprint(path: &std::path::Path) -> Fingerprint {
+    crate::platform::windows::path_info(path)
+        .ok()
+        .map(|found| (found.dev, found.ino, found.size, found.mtime, found.ctime))
 }
 
 // ---------------------------------------------------------------------------

@@ -214,10 +214,40 @@ fn millis(duration: Duration) -> u64 {
     duration.as_millis().min(u128::from(u64::MAX)) as u64
 }
 
+/// The reply pipe as a descriptor of its own, with stdout sent to stderr.
+#[cfg(unix)]
+fn private_reply() -> Option<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: dup and dup2 only duplicate descriptors this process owns.
+    let reply = unsafe { libc::dup(libc::STDOUT_FILENO) };
+    if reply < 0 || unsafe { libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO) } < 0 {
+        return None;
+    }
+    // SAFETY: reply is a fresh descriptor that nothing else owns.
+    Some(unsafe { std::fs::File::from_raw_fd(reply) })
+}
+
+#[cfg(windows)]
+fn private_reply() -> Option<std::fs::File> {
+    use std::os::windows::io::{FromRawHandle, RawHandle};
+    // The C runtime's descriptors, which Triskel's printing writes through.
+    unsafe extern "C" {
+        fn _dup(descriptor: i32) -> i32;
+        fn _dup2(from: i32, to: i32) -> i32;
+        fn _get_osfhandle(descriptor: i32) -> isize;
+    }
+    // SAFETY: descriptors this process owns.
+    let reply = unsafe { _dup(1) };
+    if reply < 0 || unsafe { _dup2(2, 1) } != 0 {
+        return None;
+    }
+    // SAFETY: the handle of a fresh descriptor that nothing else uses.
+    Some(unsafe { std::fs::File::from_raw_handle(_get_osfhandle(reply) as RawHandle) })
+}
+
 /// Entry for the contained worker process: one request on stdin, then one
 /// reply line per graph, flushed as each layout finishes.
 pub(crate) fn worker_main() -> i32 {
-    use std::os::fd::FromRawFd;
     if crate::js_worker_alloc::contain().is_err() {
         return 70;
     }
@@ -226,13 +256,10 @@ pub(crate) fn worker_main() -> i32 {
     }
     // Triskel's debug paths print to stdout. Keep the reply on a private
     // descriptor and send stray output to stderr, which the server discards.
-    // SAFETY: dup and dup2 only duplicate descriptors this process owns.
-    let reply = unsafe { libc::dup(libc::STDOUT_FILENO) };
-    if reply < 0 || unsafe { libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO) } < 0 {
+    let Some(reply) = private_reply() else {
         return 71;
-    }
-    // SAFETY: reply is a fresh descriptor that nothing else owns.
-    let mut reply = std::io::BufWriter::new(unsafe { std::fs::File::from_raw_fd(reply) });
+    };
+    let mut reply = std::io::BufWriter::new(reply);
     if watch_memory().is_err() {
         return 71;
     }

@@ -171,10 +171,7 @@ impl Store {
         if let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty())
             && !parent.exists()
         {
-            use std::os::unix::fs::DirBuilderExt;
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
+            crate::platform::private_dir(std::fs::DirBuilder::new().recursive(true))
                 .create(parent)
                 .map_err(|error| durable::refused(parent, "written", error))?;
         }

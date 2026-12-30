@@ -42,6 +42,20 @@ impl Drop for PublishedEndpoint {
 
 /// True unless `file`, an open endpoint file, is known to have no live
 /// publisher. A lock this probe obtains is released when `file` closes.
+#[cfg(windows)]
+pub fn has_live_publisher(file: &File) -> bool {
+    use crate::platform::windows;
+    match windows::lock(file, false, false) {
+        Ok(()) => {
+            let _ = windows::unlock(file);
+            false
+        }
+        // Anything but an obtained lock decides nothing.
+        Err(_) => true,
+    }
+}
+
+#[cfg(unix)]
 pub fn has_live_publisher(file: &File) -> bool {
     #[cfg(unix)]
     {
@@ -49,11 +63,6 @@ pub fn has_live_publisher(file: &File) -> bool {
         // Only an obtained lock proves there is no publisher; a filesystem
         // without locks decides nothing.
         unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) != 0 }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = file;
-        true
     }
 }
 
@@ -67,6 +76,19 @@ fn parent(path: &Path) -> &Path {
 struct Serialized(File);
 impl Serialized {
     fn acquire(directory: &Path) -> io::Result<Self> {
+        // Windows cannot lock a directory, so a file in it is locked.
+        #[cfg(windows)]
+        let directory = {
+            let guard = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(directory.join(".reb-publish.lock"))?;
+            crate::platform::windows::lock(&guard, true, true)?;
+            guard
+        };
+        #[cfg(unix)]
         let directory = File::open(directory)?;
         #[cfg(unix)]
         {
@@ -101,10 +123,26 @@ fn publish(path: &Path, bytes: &[u8]) -> io::Result<Published> {
             return Err(io::Error::last_os_error());
         }
     }
+    #[cfg(windows)]
+    crate::platform::windows::lock(temporary.as_file(), true, false)?;
     temporary.write_all(bytes)?;
     temporary.as_file().sync_all()?;
+    #[cfg(unix)]
     let file = temporary.persist(path).map_err(|e| e.error)?;
+    // `rename` of the standard library replaces a file that another publisher
+    // still holds open, which `persist` is refused.
+    #[cfg(windows)]
+    let file = {
+        let (file, temporary) = temporary.into_parts();
+        std::fs::rename(&temporary, path)?;
+        // Nothing is left under the temporary name.
+        let _ = temporary.keep();
+        file
+    };
+    #[cfg(unix)]
     serialized.0.sync_all()?;
+    #[cfg(windows)]
+    let _ = &serialized.0;
     Ok(Published {
         path: path.to_owned(),
         file,
@@ -121,6 +159,15 @@ fn retire(published: &Published) {
 }
 
 fn is_same_file(path: &Path, file: &File) -> bool {
+    #[cfg(windows)]
+    {
+        use crate::platform::windows;
+        return matches!(
+            (windows::path_info(path), windows::info(file)),
+            (Ok(entry), Ok(own)) if (entry.dev, entry.ino) == (own.dev, own.ino)
+        );
+    }
+    #[cfg(unix)]
     let (Ok(entry), Ok(own)) = (std::fs::symlink_metadata(path), file.metadata()) else {
         return false;
     };
@@ -128,10 +175,6 @@ fn is_same_file(path: &Path, file: &File) -> bool {
     {
         use std::os::unix::fs::MetadataExt;
         entry.dev() == own.dev() && entry.ino() == own.ino()
-    }
-    #[cfg(not(unix))]
-    {
-        entry.len() == own.len() && entry.modified().ok() == own.modified().ok()
     }
 }
 

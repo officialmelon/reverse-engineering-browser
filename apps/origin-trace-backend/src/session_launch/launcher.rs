@@ -26,6 +26,7 @@ pub(super) fn exited(child: &mut Child, within: Duration) -> bool {
 /// Stops a launcher that has not reported a ready session. Its own trap stops
 /// the browser and every helper it started. If it does not exit, its whole
 /// process group, which holds those helpers, is killed.
+#[cfg(unix)]
 pub(super) fn stop(child: &mut Child) {
     unsafe {
         libc::kill(child.id() as i32, libc::SIGTERM);
@@ -36,6 +37,15 @@ pub(super) fn stop(child: &mut Child) {
     unsafe {
         libc::killpg(child.id() as i32, libc::SIGKILL);
     }
+    let _ = child.wait();
+}
+
+/// Windows cannot ask a windowless launcher to stop, so its whole tree is
+/// ended: `group` is the job it was put in when it started.
+#[cfg(windows)]
+pub(super) fn stop(child: &mut Child, group: &crate::platform::windows::Group) {
+    group.kill();
+    let _ = child.kill();
     let _ = child.wait();
 }
 
@@ -119,9 +129,22 @@ pub(super) fn dispatch_sites_left_out(log: &str) -> Option<u32> {
     })
 }
 
+/// The ready line as `scripts/windows/run-live-session.ps1` words it.
+fn windows_ready(line: &str) -> Option<&str> {
+    if !cfg!(windows) {
+        return None;
+    }
+    line.trim_end()
+        .strip_prefix("Live session ")?
+        .strip_suffix(" is running.")
+}
+
 pub(super) fn ready(log: &str) -> Option<String> {
     log.lines().find_map(|line| {
-        let id = line.strip_prefix(READY_LINE)?.trim();
+        let id = line
+            .strip_prefix(READY_LINE)
+            .or_else(|| windows_ready(line))?
+            .trim();
         (!id.is_empty() && id.len() <= 20 && id.bytes().all(|byte| byte.is_ascii_digit()))
             .then(|| id.to_owned())
     })

@@ -133,10 +133,7 @@ impl Inputs {
             manifest: evidence::observed_identity(&root.join("manifest.jsonl"), false),
             provenance: evidence::observed_identity(&root.join(capture_mode::FILE_NAME), false),
             store: (
-                store
-                    .symlink_metadata()
-                    .map(|metadata| Stamp::of(&metadata))
-                    .unwrap_or_default(),
+                Stamp::of_entry(store).unwrap_or_default(),
                 tail(store).unwrap_or_default(),
             ),
         }

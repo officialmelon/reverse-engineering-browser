@@ -46,7 +46,6 @@ pub(super) fn publish(
     write: &mut dyn FnMut(&Path, &mut dyn std::io::Read) -> Result<()>,
 ) -> Result<()> {
     let paths = CHAIN.map(|name| root.join(name));
-    #[cfg(unix)]
     let _lease = chain_lease(&paths[0])?;
     let mut removed = false;
     for index in [2, 1] {
@@ -67,7 +66,7 @@ pub(super) fn publish(
         }
     }
     if removed && let Some(directory) = paths[0].parent() {
-        std::fs::File::open(directory)?.sync_all()?;
+        crate::platform::sync_directory(directory)?;
     }
     write(&paths[0], &mut documents.analysis.reader())?;
     for index in [1, 2] {
@@ -88,7 +87,6 @@ pub(super) fn publish(
     Ok(())
 }
 
-#[cfg(unix)]
 fn chain_lease(path: &Path) -> Result<crate::workspace_lease::Lease> {
     // Publication itself takes milliseconds. Wait briefly for another
     // writer rather than refusing a read that has already recomputed.

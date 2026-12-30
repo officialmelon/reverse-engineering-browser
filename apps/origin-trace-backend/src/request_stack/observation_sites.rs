@@ -124,7 +124,7 @@ impl FileMark {
         #[cfg(unix)]
         let (device, inode) = (metadata.dev(), metadata.ino());
         #[cfg(not(unix))]
-        let (device, inode) = (0, 0);
+        let (device, inode) = crate::platform::file_id(&file)?;
         let length = metadata.len();
         let mut range = |at: u64, count: usize| -> std::io::Result<Vec<u8>> {
             let mut bytes = vec![0u8; count];

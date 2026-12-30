@@ -1,6 +1,6 @@
 //! Verified artifact content reads: many blobs through one opened `blobs`
 //! directory, byte ranges, and a stream hashed as it is read.
-#[cfg(not(unix))]
+#[cfg(windows)]
 use super::regular_file;
 use super::{escapes, named, open_sized};
 use crate::error::{Code, Error, Result, check_cancelled};
@@ -21,8 +21,8 @@ use std::{fs::File, io::Read, path::Path, sync::atomic::AtomicBool};
 pub struct Blobs {
     #[cfg(unix)]
     directory: File,
-    #[cfg(not(unix))]
-    root: std::path::PathBuf,
+    #[cfg(windows)]
+    directory: crate::platform::windows::Dir,
 }
 
 impl Blobs {
@@ -50,8 +50,22 @@ impl Blobs {
                 Err(error) => Err(named(&path, error).into()),
             }
         }
-        #[cfg(not(unix))]
-        Ok(Some(Self { root }))
+        #[cfg(windows)]
+        {
+            use crate::platform::windows::{Dir, is_link_refusal};
+            let path = root.join("blobs");
+            match Dir::open(&path) {
+                Ok(directory) => Ok(Some(Self { directory })),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error)
+                    if is_link_refusal(&error)
+                        || error.kind() == std::io::ErrorKind::NotADirectory =>
+                {
+                    Err(escapes())
+                }
+                Err(error) => Err(named(&path, error).into()),
+            }
+        }
     }
 
     /// The blob with this SHA-256, opened as the regular file it must be.
@@ -79,8 +93,8 @@ impl Blobs {
             // SAFETY: `fd` was just opened and nothing else owns it.
             unsafe { File::from_raw_fd(fd) }
         };
-        #[cfg(not(unix))]
-        let file = regular_file(&self.root.join("blobs").join(name))?;
+        #[cfg(windows)]
+        let file = regular_file(&self.directory.path.join(name))?;
         if !file.metadata()?.is_file() {
             return Err(escapes());
         }

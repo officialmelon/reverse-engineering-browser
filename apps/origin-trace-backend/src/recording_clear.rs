@@ -33,7 +33,6 @@ fn refuse(message: String) -> Error {
     Error::conflict(message).with_code(Code::StateConflict)
 }
 
-#[cfg(unix)]
 fn unreadable(error: std::io::Error) -> Error {
     Error::new(
         500,
@@ -46,16 +45,19 @@ fn unreadable(error: std::io::Error) -> Error {
 
 /// Removes the recording folder `directory`. `Ok(None)` when there is none.
 /// Nothing is removed unless the whole folder passes the checks.
-#[cfg(unix)]
 pub fn clear(directory: &Path) -> Result<Option<Removed>> {
     use std::fs;
     use std::io::ErrorKind;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    use std::os::unix::io::AsRawFd;
+    #[cfg(unix)]
+    use std::os::unix::{fs::MetadataExt, io::AsRawFd};
 
     let own = |metadata: &fs::Metadata| {
+        #[cfg(unix)]
         // SAFETY: geteuid has no preconditions.
-        metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o077 == 0
+        return metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o077 == 0;
+        // A Windows junction is a reparse point that `is_symlink` also names.
+        #[cfg(windows)]
+        return !metadata.file_type().is_symlink();
     };
     let metadata = match fs::symlink_metadata(directory) {
         Ok(metadata) => metadata,
@@ -73,10 +75,7 @@ pub fn clear(directory: &Path) -> Result<Option<Removed>> {
     // A running recorder holds the lock; this keeps a new one out until the
     // folder is gone.
     let lock_path = directory.join(LOCK_NAME);
-    let lock = match fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(&lock_path)
+    let lock = match crate::platform::open_nofollow(fs::OpenOptions::new().read(true), &lock_path)
     {
         Ok(file) => Some(file),
         Err(error) if error.kind() == ErrorKind::NotFound => None,
@@ -89,7 +88,11 @@ pub fn clear(directory: &Path) -> Result<Option<Removed>> {
     };
     if let Some(file) = &lock {
         // SAFETY: the descriptor belongs to `file`, which outlives the call.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        #[cfg(unix)]
+        let held = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0;
+        #[cfg(windows)]
+        let held = crate::platform::windows::lock(file, true, false).is_err();
+        if held {
             return Err(refuse(
                 "A recorder is still storing this session's recording, or a replay is still reading it, so the recording was not removed. Nothing was cleared."
                     .into(),
@@ -107,7 +110,6 @@ pub fn clear(directory: &Path) -> Result<Option<Removed>> {
     Ok(Some(removed))
 }
 
-#[cfg(unix)]
 fn survey(
     directory: &Path,
     own: &impl Fn(&std::fs::Metadata) -> bool,
@@ -136,20 +138,11 @@ fn survey(
         if kind.is_dir() {
             survey(&path, own, removed, depth + 1)?;
         } else {
-            use std::os::unix::fs::MetadataExt;
             removed.files += 1;
-            removed.bytes += metadata.size();
+            removed.bytes += metadata.len();
         }
     }
     Ok(())
-}
-
-#[cfg(not(unix))]
-pub fn clear(_directory: &Path) -> Result<Option<Removed>> {
-    Err(
-        Error::new(503, "Safe recording clear is unsupported on this platform")
-            .with_code(Code::DependencyUnavailable),
-    )
 }
 
 #[cfg(all(test, unix))]

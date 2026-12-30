@@ -83,6 +83,7 @@ fn a_file_changed_after_it_was_proven_is_not_called_checked_again() {
     assert_eq!(verified.deep.unwrap().mismatched, 1);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_blob_that_is_missing_or_not_the_size_the_entry_names_is_counted() {
     let directory = store_of(&[b"gone", b"shortened", b"linked", b"fine"]);
@@ -170,6 +171,7 @@ fn a_line_longer_than_any_record_is_skipped_and_the_next_one_still_reads() {
     assert_eq!((store.scan.entries, store.scan.damaged), (1, 1));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_manifest_that_is_absent_holds_nothing_and_a_link_is_not_followed() {
     let directory = tempfile::tempdir().unwrap();
@@ -260,6 +262,7 @@ fn the_ids_of_the_entries_are_kept_in_manifest_order_and_an_id_that_is_no_number
     assert_eq!(store.scan.ids.as_slice(), [1, 2, 3]);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_blob_that_looks_right_and_cannot_be_read_is_not_counted_as_missing_or_changed() {
     use std::os::unix::fs::PermissionsExt;

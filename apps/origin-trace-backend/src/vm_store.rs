@@ -154,7 +154,7 @@ impl Store {
                 ..Self::default()
             });
         };
-        let stamp = Stamp::of(&file.metadata()?);
+        let stamp = Stamp::of_file(&file)?;
         progress.start(Phase::Events, stamp.bytes);
         let mut store = match previous {
             Some(store) if store.armed == digests && store.goes_on(&mut file, stamp)? => store,
@@ -181,13 +181,12 @@ impl Store {
 
     /// Whether the open store is the one this read stopped in, only grown. A
     /// store that shrank, was replaced, was cleared and written again or was
-    /// changed in place is not. Only Unix names a file and its change time.
+    /// changed in place is not.
     fn goes_on(&self, file: &mut File, stamp: Stamp) -> Result<bool> {
         let Some(stopped) = &self.stopped else {
             return Ok(false);
         };
-        Ok(cfg!(unix)
-            && !stopped.unfinished
+        Ok(!stopped.unfinished
             && stopped.stamp.inode == stamp.inode
             && stamp.bytes >= stopped.stamp.bytes
             && !stopped.stamp.changed_in_place(file, stamp)?

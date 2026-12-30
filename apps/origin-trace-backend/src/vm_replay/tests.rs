@@ -682,6 +682,7 @@ fn a_look_that_left_the_recording_is_no_look_at_all() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn nothing_is_left_of_a_replay_whose_launcher_was_killed() {
     let bench = Bench::new(1, &guests::register_machine(100).0);
@@ -809,6 +810,7 @@ fn a_replay_says_what_its_search_came_to() {
     assert_eq!(bench.replays()[0]["search"], Value::Null);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_session_is_replayed_only_once_nothing_writes_it() {
     let bench = Bench::new(1, &guests::register_machine(100).0);

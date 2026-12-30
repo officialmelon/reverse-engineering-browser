@@ -12,12 +12,8 @@
 //! index and nothing else, none of them changed for a day, and no process has
 //! the index open, which SQLite's own locks on it tell.
 use std::{
-    fs::{self, File, OpenOptions, Permissions},
+    fs::{self, File, OpenOptions},
     io::{ErrorKind, Result},
-    os::{
-        fd::AsRawFd,
-        unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
-    },
     path::Path,
     time::{Duration, SystemTime},
 };
@@ -53,12 +49,9 @@ impl Folder {
 
     fn new_in(root: &Path) -> Result<Self> {
         let folder = tempfile::Builder::new().prefix(PREFIX).tempdir_in(root)?;
-        fs::set_permissions(folder.path(), Permissions::from_mode(0o700))?;
+        crate::platform::set_mode(folder.path(), 0o700)?;
         let named = folder.path().join("owner.new");
-        let owner = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
+        let owner = crate::platform::private(OpenOptions::new().write(true).create_new(true))
             .open(&named)?;
         // Without locks nobody could tell later that it is abandoned.
         if owner.try_lock().is_ok() {
@@ -103,15 +96,16 @@ fn remove_unowned(folder: &Path) -> Result<()> {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         metadata => metadata?,
     };
-    if !metadata.is_dir() || metadata.uid() != unsafe { libc::geteuid() } {
+    #[cfg(unix)]
+    let another = std::os::unix::fs::MetadataExt::uid(&metadata) != unsafe { libc::geteuid() };
+    // The Windows temporary folder is each user's own.
+    #[cfg(windows)]
+    let another = false;
+    if !metadata.is_dir() || another {
         return Ok(());
     }
     let named = folder.join(OWNED);
-    let owner = match OpenOptions::new()
-        .write(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&named)
-    {
+    let owner = match crate::platform::open_nofollow(OpenOptions::new().write(true), &named) {
         Err(error) if error.kind() == ErrorKind::NotFound => {
             return remove_unmarked(folder, metadata.modified()?);
         }
@@ -122,8 +116,10 @@ fn remove_unowned(folder: &Path) -> Result<()> {
     }
     // Another process may have removed the folder before the lock was free, and
     // a new one may have its name: this lock is then not the one in it.
-    let (locked, held) = (owner.metadata()?, named.symlink_metadata());
-    if !held.is_ok_and(|held| (held.dev(), held.ino()) == (locked.dev(), locked.ino())) {
+    let locked = crate::platform::file_id(&owner)?;
+    let held = crate::platform::open_nofollow(OpenOptions::new().read(true), &named)
+        .and_then(|held| crate::platform::file_id(&held));
+    if !held.is_ok_and(|held| held == locked) {
         return Ok(());
     }
     remove_files(folder)
@@ -162,7 +158,23 @@ fn remove_unmarked(folder: &Path, mut changed: SystemTime) -> Result<()> {
 /// Whether another process holds a lock in `file`. One that has a database
 /// open in SQLite's write-ahead mode holds a shared one in it, and one in its
 /// `-shm` file, for as long as it is open.
+#[cfg(windows)]
 fn in_use(file: &Path) -> Result<bool> {
+    // SQLite keeps its files open without sharing their removal, so a file
+    // that cannot be opened for that alone is in use.
+    use std::os::windows::fs::OpenOptionsExt;
+    const DELETE: u32 = 0x0001_0000;
+    match OpenOptions::new().access_mode(DELETE).share_mode(7).open(file) {
+        Ok(_) => Ok(false),
+        // ERROR_SHARING_VIOLATION
+        Err(error) if error.raw_os_error() == Some(32) => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(unix)]
+fn in_use(file: &Path) -> Result<bool> {
+    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -216,6 +228,7 @@ mod tests {
         path
     }
 
+    #[cfg(unix)]
     #[test]
     fn only_a_folder_whose_owner_is_gone_is_removed() {
         let root = tempfile::tempdir().unwrap();
@@ -273,7 +286,13 @@ mod tests {
             let file = OpenOptions::new().write(true).open(entry.unwrap().path());
             file.unwrap().set_modified(then).unwrap();
         }
-        File::open(folder).unwrap().set_modified(then).unwrap();
+        let mut options = OpenOptions::new();
+        #[cfg(unix)]
+        options.read(true);
+        // A folder's handle, with the right to set its times.
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::custom_flags(options.write(true), 0x0200_0000);
+        options.open(folder).unwrap().set_modified(then).unwrap();
     }
 
     const DAY: Duration = UNTOUCHED;

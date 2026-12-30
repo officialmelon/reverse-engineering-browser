@@ -7,16 +7,13 @@ use super::{
     silence_sigpipe, unavailable, uncertain, write_msg,
 };
 use crate::{
+    platform::net::UnixStream,
     error::{Cause, Error, Result},
     validation,
 };
 use serde_json::{Value, json};
 use std::{
     io::Read,
-    os::unix::{
-        fs::{FileTypeExt, MetadataExt, PermissionsExt},
-        net::UnixStream,
-    },
     path::Path,
     sync::atomic::Ordering,
     time::Duration,
@@ -288,23 +285,37 @@ fn trusted_socket(path: &Path) -> Result<()> {
         .ok_or_else(|| {
             unavailable("The live Wasm command socket is not in a private directory.")
         })?;
-    let directory = std::fs::symlink_metadata(parent)
-        .map_err(|_| unavailable("The live Wasm command socket is not available."))?;
-    let socket = std::fs::symlink_metadata(path)
-        .map_err(|_| unavailable("The live Wasm command socket is not available."))?;
-    let uid = unsafe { libc::geteuid() };
-    if directory.file_type().is_symlink()
-        || !directory.is_dir()
-        || directory.uid() != uid
-        || directory.permissions().mode() & 0o777 != 0o700
-        || socket.file_type().is_symlink()
-        || !socket.file_type().is_socket()
-        || socket.uid() != uid
-        || socket.permissions().mode() & 0o777 != 0o600
+    #[cfg(windows)]
     {
-        return Err(unavailable(
-            "The live Wasm command socket is not a private user socket. No command was sent.",
-        ));
+        use crate::platform::windows;
+        let directory = windows::path_info(parent);
+        if !directory.is_ok_and(|found| found.is_dir()) || !windows::is_socket(path) {
+            return Err(unavailable(
+                "The live Wasm command socket is not a private user socket. No command was sent.",
+            ));
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+        let directory = std::fs::symlink_metadata(parent)
+            .map_err(|_| unavailable("The live Wasm command socket is not available."))?;
+        let socket = std::fs::symlink_metadata(path)
+            .map_err(|_| unavailable("The live Wasm command socket is not available."))?;
+        let uid = unsafe { libc::geteuid() };
+        if directory.file_type().is_symlink()
+            || !directory.is_dir()
+            || directory.uid() != uid
+            || directory.permissions().mode() & 0o777 != 0o700
+            || socket.file_type().is_symlink()
+            || !socket.file_type().is_socket()
+            || socket.uid() != uid
+            || socket.permissions().mode() & 0o777 != 0o600
+        {
+            return Err(unavailable(
+                "The live Wasm command socket is not a private user socket. No command was sent.",
+            ));
+        }
     }
     Ok(())
 }

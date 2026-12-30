@@ -28,7 +28,7 @@ pub(super) fn fault() {
     match std::env::var(FAULT_VARIABLE).as_deref() {
         Ok("hang") => std::thread::sleep(Duration::from_secs(600)),
         // SAFETY: abort ends the worker with SIGABRT, as a C++ crash would.
-        Ok("crash") => unsafe { libc::abort() },
+        Ok("crash") => std::process::abort(),
         Ok("memory") => {
             MEMORY.store(0, Relaxed);
             std::thread::sleep(Duration::from_secs(600));
@@ -282,7 +282,15 @@ async fn graphs_of_any_size_are_laid_out() {
 async fn a_stopped_graph_costs_only_itself() {
     let small = || graph(&sized(3), &[[0, 1], [1, 2]]);
     for (fault, words) in [
-        ("crash", "signal 6 while laying out this graph"),
+        (
+            "crash",
+            // An abort on Windows ends with an exception code.
+            if cfg!(windows) {
+                "while laying out this graph"
+            } else {
+                "signal 6 while laying out this graph"
+            },
+        ),
         ("memory", "2 GiB memory limit on this graph"),
     ] {
         FAULT.set(Some(fault));

@@ -10,6 +10,8 @@ use std::{
     time::Duration,
 };
 
+// Runs the bash wrapper.
+#[cfg(unix)]
 #[test]
 fn reb_api_mcp_wrapper_selects_one_session_and_can_pass_effects() {
     let check = repo_path("tools/check-reb-api-mcp.sh");
@@ -233,6 +235,8 @@ impl Drop for LiveApi {
     }
 }
 
+// Runs the bash wrapper.
+#[cfg(unix)]
 #[test]
 fn canonical_wrapper_reconnects_without_retargeting_pending_tools() {
     let first = LiveApi::start();

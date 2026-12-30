@@ -31,13 +31,26 @@ async fn run_main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             #[cfg(not(unix))]
             {
-                let _ = owner;
-                let _ = tokio::signal::ctrl_c().await;
+                tokio::select! {_=tokio::signal::ctrl_c()=>(),_=owner_gone(owner)=>()}
             }
             shutdown.stop().await;
         })
         .await?;
     Ok(())
+}
+
+#[cfg(windows)]
+async fn owner_gone(owner: Option<i32>) {
+    use origin_trace_backend::platform::windows::Watched;
+    let Some(owner) = owner else {
+        return std::future::pending().await;
+    };
+    let Some(owner) = Watched::new(owner as u32) else {
+        return;
+    };
+    while owner.alive() {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
 }
 
 #[cfg(unix)]

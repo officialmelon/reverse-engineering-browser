@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// A path that is absolute on this platform.
+const SITES_FILE: &str = if cfg!(windows) { r"C:\s.json" } else { "/tmp/s.json" };
+
 #[test]
 fn options_reject_unsafe_or_incomplete_combinations() {
     let ok = StartOptions::from_json(&json!({"url":"https://example.test/","wasm_dispatch":true}));
@@ -13,7 +16,7 @@ fn options_reject_unsafe_or_incomplete_combinations() {
             "credentials",
         ),
         (
-            json!({"guest_adapter":"/tmp/a.json","wasm_dispatch":false}),
+            json!({"guest_adapter": if cfg!(windows) { r"C:\a.json" } else { "/tmp/a.json" },"wasm_dispatch":false}),
             "requires wasm_dispatch",
         ),
         (
@@ -57,7 +60,7 @@ fn options_reject_unsafe_or_incomplete_combinations() {
             "confirm_sensitive_capture",
         ),
         (
-            json!({"js_invocation_sites":"/tmp/s.json","js_invocation_saved_sites":true}),
+            json!({"js_invocation_sites": SITES_FILE,"js_invocation_saved_sites":true}),
             "not both",
         ),
         (json!({"js_invocation_sites":"s.json"}), "absolute"),
@@ -200,12 +203,12 @@ fn options_reject_unsafe_or_incomplete_combinations() {
     assert!(StartOptions::from_json(&json!({})).request_stacks_if_supported);
     assert!(!StartOptions::from_json(&json!({"request_stacks":true})).request_stacks_if_supported);
     let named = StartOptions::from_json(&json!({"document_start":true,
-        "js_invocation_sites":"/tmp/s.json","js_invocation_digests":true,
+        "js_invocation_sites": SITES_FILE,"js_invocation_digests":true,
         "confirm_sensitive_capture":true}));
     assert!(named.validate().is_ok());
     let effective = named.effective();
     assert_eq!(effective["document_start"], true);
-    assert_eq!(effective["js_invocation_sites"], "/tmp/s.json");
+    assert_eq!(effective["js_invocation_sites"], SITES_FILE);
     assert_eq!(effective["js_invocation_digests"], true);
     let budget = StartOptions::from_json(&json!({
         "wasm_dispatch": true,
@@ -427,6 +430,11 @@ fn launcher_output_names_the_session_or_its_failure() {
     let log = "noise\nOrigin Trace live session 1234\nEvidence store: x\n";
     assert_eq!(ready(log).as_deref(), Some("1234"));
     assert_eq!(ready("Origin Trace live session ../x\n"), None);
+    #[cfg(windows)]
+    {
+        assert_eq!(ready("Live session 42 is running.\r\n"), Some("42".to_owned()));
+        assert_eq!(ready("Live session ../x is running.\n"), None);
+    }
     assert_eq!(
         failure("a\nREB_LIVE_SESSION_FAILURE: Brave is missing\n").as_deref(),
         Some("Brave is missing")

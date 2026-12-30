@@ -184,12 +184,13 @@ fn a_store_rewritten_past_its_first_bytes_drops_kept_sites() {
     );
     assert_eq!(before.len(), after.len());
     assert_eq!(before[..MARK_HEAD], after.as_bytes()[..MARK_HEAD]);
-    let inode = std::fs::metadata(&two.store).map(|m| std::os::unix::fs::MetadataExt::ino(&m));
+    let inode = || {
+        let file = std::fs::File::open(&two.store).unwrap();
+        crate::platform::file_id(&file).unwrap()
+    };
+    let before_write = inode();
     std::fs::write(&two.store, &after).unwrap();
-    assert_eq!(
-        inode.unwrap(),
-        std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&two.store).unwrap())
-    );
+    assert_eq!(before_write, inode());
     append(
         &two.artifacts.join("manifest.jsonl"),
         &source_artifact(

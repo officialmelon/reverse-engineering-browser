@@ -304,6 +304,7 @@ fn store(server: &Server) {
     std::fs::write(root.join("events.jsonl"), lines(&events)).unwrap();
 }
 
+#[cfg(unix)]
 /// Stands in for the JavaScript analysis worker with one prepared answer to
 /// each of its operations.
 fn worker(directory: &Path) -> PathBuf {

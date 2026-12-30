@@ -230,6 +230,9 @@ struct ThreadCpu(CpuClock);
 type CpuClock = libc::clockid_t;
 #[cfg(target_os = "macos")]
 type CpuClock = libc::mach_port_t;
+/// A handle of the thread. It is kept for the rest of the test process.
+#[cfg(windows)]
+type CpuClock = isize;
 
 impl ThreadCpu {
     #[cfg(target_os = "linux")]
@@ -250,6 +253,33 @@ impl ThreadCpu {
         // SAFETY: the call writes only `now`.
         assert_eq!(unsafe { libc::clock_gettime(self.0, &mut now) }, 0);
         Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+    }
+    #[cfg(windows)]
+    fn current() -> Self {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThreadId, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
+        };
+        // SAFETY: opens the calling thread.
+        let thread =
+            unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, GetCurrentThreadId()) };
+        assert!(!thread.is_null());
+        Self(thread as isize)
+    }
+    #[cfg(windows)]
+    fn time(self) -> Duration {
+        use windows_sys::Win32::{Foundation::FILETIME, System::Threading::GetThreadTimes};
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let [mut created, mut exited, mut kernel, mut user] = [zero; 4];
+        // SAFETY: the handle is open and the call writes only the four times.
+        let done = unsafe {
+            GetThreadTimes(self.0 as _, &mut created, &mut exited, &mut kernel, &mut user)
+        };
+        assert_ne!(done, 0);
+        let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+        Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
     }
     #[cfg(target_os = "macos")]
     fn current() -> Self {

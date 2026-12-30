@@ -8,7 +8,7 @@
 //! must grant Screen Recording to the app that started the session; without
 //! it nothing is captured. Like `native_input`, the frameworks are loaded at
 //! run time only when a screenshot is taken.
-#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#![cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 use crate::{
     error::{Code, Error, Result},
     native_input::{Rect, ScreenLayout},
@@ -202,11 +202,11 @@ fn denied() -> Error {
 /// Refuses before anything else is read when macOS has not granted Screen
 /// Recording.
 pub fn granted() -> Result<()> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         mac::granted()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         Err(
             Error::conflict("Screenshots are available only on macOS. Nothing was captured.")
@@ -218,11 +218,11 @@ pub fn granted() -> Result<()> {
 /// Captures the page of the capture browser `pid`, with the refs of `layout`
 /// drawn on it.
 pub fn capture(pid: i32, layout: &ScreenLayout, request: &ShotRequest) -> Result<Shot> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         mac::capture(pid, layout, request)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = (pid, layout, request);
         Err(
@@ -231,6 +231,10 @@ pub fn capture(pid: i32, layout: &ScreenLayout, request: &ShotRequest) -> Result
         )
     }
 }
+
+#[cfg(windows)]
+#[path = "native_screen/windows.rs"]
+mod mac;
 
 #[cfg(target_os = "macos")]
 mod mac {

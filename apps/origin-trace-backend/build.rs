@@ -90,9 +90,12 @@ fn main() {
         sources[at] = fixed(&source, fix, &out);
     }
 
+    let msvc = std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc");
     let mut base = cc::Build::new();
     base.cpp(true)
-        .std("c++23")
+        // cl.exe has no /std:c++23 switch yet; its C++23 library is under
+        // /std:c++latest.
+        .std(if msvc { "c++latest" } else { "c++23" })
         // Layout time matters even in debug builds, and Triskel's asserts are
         // not a safety boundary: the worker process is.
         .opt_level(2)
@@ -107,13 +110,22 @@ fn main() {
         .warnings(false)
         .cargo_warnings(false);
     let mut own = base.clone();
-    own.flag("-isystem")
-        .flag(triskel.join("include"))
-        .flag("-isystem")
-        .flag(&fmt)
-        .warnings(true)
+    if msvc {
+        own.include(triskel.join("include"))
+            .include(&fmt)
+            .flag("/EHsc");
+        vendored.flag("/EHsc").flag("/bigobj").flag("/utf-8");
+        own.flag("/utf-8");
+    } else {
+        own.flag("-isystem")
+            .flag(triskel.join("include"))
+            .flag("-isystem")
+            .flag(&fmt);
+    }
+    own.warnings(true)
         .extra_warnings(true)
-        .warnings_into_errors(true);
+        // MSVC's warning set is not the one the bridge was written against.
+        .warnings_into_errors(!msvc);
 
     // One thread per translation unit: Triskel is about 30 s of serial -O2
     // compilation, and this avoids a jobserver dependency for 17 files.

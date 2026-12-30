@@ -482,6 +482,7 @@ fn a_store_edited_in_place_is_indexed_again() {
             assert_eq!(fold_all(&mut sidecar, &path).epoch, after.epoch);
             epoch = after.epoch;
         }
+        drop(sidecar);
         std::fs::write(&path, &text).unwrap();
         remove(&path, ".test-v1").unwrap();
     }

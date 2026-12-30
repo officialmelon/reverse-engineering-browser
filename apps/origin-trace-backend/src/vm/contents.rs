@@ -135,10 +135,7 @@ impl Contents {
         let key = ["kind", "sha256", "content_path", "byte_size"]
             .map(|field| artifact[field].to_string());
         let path = artifact["content_path"].as_str().unwrap_or("");
-        let stamp = || {
-            let metadata = std::fs::metadata(root.join(path)).ok()?;
-            Some(Stamp::of(&metadata))
-        };
+        let stamp = || Stamp::of_path(&root.join(path)).ok();
         if let Some(held) = self.held.get_mut(&key)
             && (held.keyed || !keyed)
             && (held.seen == self.analysis || (held.stamp.is_some() && held.stamp == stamp()))

@@ -1,5 +1,5 @@
 //! One state of one file, told from another without reading it.
-use std::{fs::Metadata, time::Duration};
+use std::{fs::File, io, path::Path, time::Duration};
 
 /// What tells one state of a file from another without reading it. The change
 /// time is part of it: a program can put a modification time back, not that.
@@ -20,26 +20,64 @@ const LOOKS: u32 = 5;
 const LOOK_EVERY: Duration = Duration::from_millis(10);
 
 impl Stamp {
-    pub fn of(metadata: &Metadata) -> Self {
+    /// The stamp of an open file.
+    pub fn of_file(file: &File) -> io::Result<Self> {
         #[cfg(unix)]
         {
-            use std::os::unix::fs::MetadataExt;
-            let nanoseconds = |seconds: i64, rest: i64| {
-                seconds.saturating_mul(1_000_000_000).saturating_add(rest)
-            };
-            Self {
-                bytes: metadata.len(),
-                inode: metadata.ino(),
-                modified: nanoseconds(metadata.mtime(), metadata.mtime_nsec()),
-                changed: nanoseconds(metadata.ctime(), metadata.ctime_nsec()),
-            }
+            Ok(Self::of_metadata(&file.metadata()?))
         }
-        #[cfg(not(unix))]
+        // Metadata carries no file number or change time: the handle does.
+        #[cfg(windows)]
         {
-            Self {
-                bytes: metadata.len(),
-                ..Self::default()
-            }
+            crate::platform::windows::info(file).map(Self::of_info)
+        }
+    }
+
+    /// The stamp of what `path` leads to.
+    pub fn of_path(path: &Path) -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            Ok(Self::of_metadata(&std::fs::metadata(path)?))
+        }
+        #[cfg(windows)]
+        {
+            crate::platform::windows::followed_info(path).map(Self::of_info)
+        }
+    }
+
+    /// The stamp of the entry at `path`, a link not followed.
+    pub fn of_entry(path: &Path) -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            Ok(Self::of_metadata(&std::fs::symlink_metadata(path)?))
+        }
+        #[cfg(windows)]
+        {
+            crate::platform::windows::path_info(path).map(Self::of_info)
+        }
+    }
+
+    #[cfg(unix)]
+    fn of_metadata(metadata: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        let nanoseconds = |seconds: i64, rest: i64| {
+            seconds.saturating_mul(1_000_000_000).saturating_add(rest)
+        };
+        Self {
+            bytes: metadata.len(),
+            inode: metadata.ino(),
+            modified: nanoseconds(metadata.mtime(), metadata.mtime_nsec()),
+            changed: nanoseconds(metadata.ctime(), metadata.ctime_nsec()),
+        }
+    }
+
+    #[cfg(windows)]
+    fn of_info(info: crate::platform::windows::Info) -> Self {
+        Self {
+            bytes: info.size,
+            inode: info.ino,
+            modified: info.mtime,
+            changed: info.ctime,
         }
     }
 
@@ -49,7 +87,7 @@ impl Stamp {
     /// change of its permissions, which nothing tells from one. `now` is the
     /// stamp just taken of `file`. A change followed by an append before the
     /// next look is not seen here.
-    pub fn changed_in_place(&self, file: &std::fs::File, now: Self) -> std::io::Result<bool> {
+    pub fn changed_in_place(&self, file: &File, now: Self) -> io::Result<bool> {
         if now.bytes != self.bytes || now == *self {
             return Ok(false);
         }

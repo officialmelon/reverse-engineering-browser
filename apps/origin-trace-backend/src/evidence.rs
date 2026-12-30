@@ -160,7 +160,10 @@ fn escapes() -> Error {
 pub(crate) fn named(path: &Path, error: std::io::Error) -> std::io::Error {
     use std::io::ErrorKind;
     let name = durable::short(path);
-    let name = name.display();
+    let name = name.display().to_string();
+    // Names inside a session are told the same way on every platform.
+    #[cfg(windows)]
+    let name = name.replace('\\', "/");
     let message = match error.kind() {
         ErrorKind::NotFound => {
             format!("{name} is missing. Restore it from another copy of the session.")
@@ -181,12 +184,7 @@ pub(crate) fn named(path: &Path, error: std::io::Error) -> std::io::Error {
 pub(crate) fn regular_file(path: &Path) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
-    }
-    let file = options.open(path).map_err(|error| named(path, error))?;
+    let file = crate::platform::open_nofollow(&options, path).map_err(|error| named(path, error))?;
     if !file.metadata()?.is_file() {
         return Err(named(
             path,
@@ -544,14 +542,12 @@ fn skip_line(reader: &mut impl BufRead) -> std::io::Result<(u64, bool)> {
     }
 }
 
-#[cfg(unix)]
 pub(crate) mod frozen;
 
 /// Event clear participates in the same lifetime lease as both export and the
 /// broker. Sidecars remain under that ownership until all truncations finish.
 /// The first path is the event store; the rest are sidecars derived from it.
 pub fn clear_stores(paths: &[std::path::PathBuf]) -> Result<()> {
-    #[cfg(unix)]
     {
         let first = paths.first().ok_or_else(frozen::unavailable)?;
         let mut stores = Vec::new();
@@ -587,14 +583,6 @@ pub fn clear_stores(paths: &[std::path::PathBuf]) -> Result<()> {
             })?;
         }
         Ok(())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = paths;
-        Err(
-            Error::new(503, "Safe evidence clear is unsupported on this platform")
-                .with_code(crate::error::Code::DependencyUnavailable),
-        )
     }
 }
 

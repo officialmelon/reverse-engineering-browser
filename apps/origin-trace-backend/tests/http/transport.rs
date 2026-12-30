@@ -91,7 +91,7 @@ fn only_a_request_body_that_did_not_arrive_is_answered_408() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found = Vec::new();
     sources(&root, &mut found);
-    assert_eq!(found, [root.join("app/http.rs").display().to_string()]);
+    assert_eq!(found, [root.join("app").join("http.rs").display().to_string()]);
 }
 
 #[tokio::test]

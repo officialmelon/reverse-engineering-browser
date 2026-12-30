@@ -16,12 +16,14 @@ use crate::{
     error::{Cause, Code, Error, Reason, Result},
     validation,
 };
+use crate::platform::net::UnixStream;
 use client::{encode_action, exchange};
+#[cfg(unix)]
+use std::os::unix::io::AsRawFd;
 pub use engine::{Attachment, Engine};
 pub use peer::Peer;
 use serde_json::{Value, json};
 use std::{
-    os::unix::{io::AsRawFd, net::UnixStream},
     path::PathBuf,
     sync::atomic::AtomicU64,
     time::Duration,
@@ -294,10 +296,17 @@ fn silence_sigpipe(stream: &UnixStream) {
     }
 }
 
+#[cfg(windows)]
+fn same_user(stream: &UnixStream) -> bool {
+    crate::platform::windows::peer_is_current_user(stream)
+}
+
+#[cfg(unix)]
 fn same_user(stream: &UnixStream) -> bool {
     peer_uid(stream).is_some_and(|uid| uid == unsafe { libc::geteuid() })
 }
 
+#[cfg(unix)]
 fn peer_uid(stream: &UnixStream) -> Option<libc::uid_t> {
     let fd = stream.as_raw_fd();
     #[cfg(any(target_os = "linux", target_os = "android"))]

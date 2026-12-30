@@ -18,7 +18,7 @@
 //! address bar, and the only free-form text that reaches a dialog is the answer
 //! to the page's own prompt; navigation hands a validated http(s) URL to the
 //! browser through the same relay as `open_url`.
-#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#![cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 use crate::{
     error::{Error, Result},
     native_input::{self, Node, Rect, Surface},
@@ -40,7 +40,7 @@ pub use actions::*;
 pub use again::*;
 pub use dialog::*;
 // Only the macOS half asks whether a tab loads.
-#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(unused_imports))]
 pub use loading::*;
 pub use menu::*;
 pub use shown::*;

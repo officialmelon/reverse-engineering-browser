@@ -121,9 +121,7 @@ impl Seen {
     fn look(&mut self, session: &Path) -> Vec<u64> {
         let recording = session.join("recording");
         // Taken before the file is read: one replaced in between is read again.
-        let stamp = std::fs::metadata(recording.join("manifest.json"))
-            .ok()
-            .map(|metadata| Stamp::of(&metadata));
+        let stamp = Stamp::of_path(&recording.join("manifest.json")).ok();
         if stamp == self.stamp {
             return Vec::new();
         }

@@ -1,6 +1,7 @@
 //! Endpoint selection from a session directory or an endpoint file.
 use super::*;
 
+#[cfg(unix)]
 #[test]
 fn session_dir_reads_only_its_own_endpoint_file() {
     let root = tempfile::tempdir().unwrap();

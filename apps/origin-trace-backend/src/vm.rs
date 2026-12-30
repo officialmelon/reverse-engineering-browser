@@ -34,7 +34,6 @@ pub(crate) use input::Runtime;
 mod artifact;
 mod build;
 mod contents;
-#[cfg(unix)]
 mod follow;
 mod js_rules;
 mod progress;
@@ -50,7 +49,6 @@ pub(crate) use artifact::{
 };
 use build::Kept;
 use build::build_documents;
-#[cfg(unix)]
 pub use follow::follow;
 pub(crate) use js_rules::{closings, mask};
 use progress::Progress;

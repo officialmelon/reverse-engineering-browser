@@ -1,8 +1,8 @@
 //! The deobfuscator worker behind source facts: shared analysis of identical
 //! bytes, queueing and cancellation, and the real worker.
-use crate::support::source_facts::{
-    put_source_facts_artifact, source_fact_rows, source_facts_worker, uncached,
-};
+#[cfg(unix)]
+use crate::support::source_facts::source_facts_worker;
+use crate::support::source_facts::{put_source_facts_artifact, source_fact_rows, uncached};
 use crate::support::{Server, assert_contract_response};
 #[cfg(unix)]
 use crate::support::{program, worker_started, worker_stopped};

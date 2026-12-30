@@ -357,7 +357,7 @@ pub fn check_case(case: &Path) -> CaseReport {
     // index beside it, so the case is seen through a link in a scratch
     // session: the dump itself is only read.
     let scratch = tempfile::tempdir().expect("a folder for the index");
-    let linked = std::os::unix::fs::symlink(case, scratch.path().join("recording"))
+    let linked = symlink_folder(case, scratch.path().join("recording"))
         .map_err(|error| error.to_string())
         .and_then(|()| {
             Recording::open(scratch.path())
@@ -633,3 +633,9 @@ fn check_stream(
         }
     }
 }
+
+#[cfg(unix)]
+use std::os::unix::fs::symlink as symlink_folder;
+/// Needs Developer Mode or an elevated shell.
+#[cfg(windows)]
+use std::os::windows::fs::symlink_dir as symlink_folder;

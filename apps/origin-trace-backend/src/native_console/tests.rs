@@ -39,6 +39,18 @@ fn live_peer() -> (Session, TempDir) {
     let script = r#"
 import json, pathlib, select, struct, sys, time
 root = pathlib.Path(sys.argv[1])
+def pending(timeout):
+    if sys.platform != 'win32':
+        return bool(select.select([sys.stdin], [], [], timeout)[0])
+    # Windows selects on sockets only.
+    import ctypes, msvcrt
+    handle = ctypes.c_void_p(msvcrt.get_osfhandle(0))
+    available = ctypes.c_ulong()
+    if not ctypes.windll.kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(available), None):
+        return True
+    if not available.value:
+        time.sleep(timeout)
+    return available.value > 0
 request = struct.Struct('<IHHQQII')
 response = struct.Struct('<IHHQHHIII')
 target_header = struct.Struct('<QIIIHH')
@@ -76,7 +88,7 @@ while True:
     # page is free. A Stop that comes first takes it back.
     withdrawn = False
     while operation in (2, 3) and not withdrawn and (root / 'busy-page').exists():
-        if select.select([sys.stdin], [], [], 0.02)[0]:
+        if pending(0.02):
             header = sys.stdin.buffer.read(32)
             if not header:
                 sys.exit(0)
@@ -88,7 +100,7 @@ while True:
     # An older browser has nobody answer for the page: it waits, and a Stop that
     # the page does not answer ends the connection.
     while silent and (root / 'older-browser').exists() and (root / 'silent-page').exists():
-        if select.select([sys.stdin], [], [], 0.05)[0]:
+        if pending(0.05):
             stop = request.unpack(sys.stdin.buffer.read(32))
             with (root / 'requests.jsonl').open('a') as log:
                 log.write(json.dumps({'operation':stop[2],'target':stop[4],'source':'','request':stop[3]}) + '\n')
@@ -164,7 +176,7 @@ while True:
     sys.stdout.buffer.write(response.pack(magic,version,wire_status,sequence,kind,flags,count,len(payload),0) + payload)
     sys.stdout.buffer.flush()
 "#;
-    let mut command = Command::new("python3");
+    let mut command = Command::new(if cfg!(windows) { "python" } else { "python3" });
     command
         .args(["-u", "-c", script])
         .arg(directory.path())

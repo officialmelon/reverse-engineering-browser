@@ -7,13 +7,10 @@ use super::{
     engine::{Engine, Outcome, Recorded, empty_record},
     num_name, same_user, silence_sigpipe, write_msg,
 };
+use crate::platform::net::{UnixListener, UnixStream};
 use serde_json::{Value, json};
 use std::{
     io::Read,
-    os::unix::{
-        fs::PermissionsExt,
-        net::{UnixListener, UnixStream},
-    },
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -34,10 +31,15 @@ pub struct Peer {
 impl Peer {
     pub fn spawn(engine: Engine) -> std::io::Result<Self> {
         let dir = tempfile::tempdir()?;
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+        #[cfg(unix)]
+        std::fs::set_permissions(
+            dir.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )?;
         let socket = dir.path().join("live-wasm.sock");
         let listener = UnixListener::bind(&socket)?;
-        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+        #[cfg(unix)]
+        std::fs::set_permissions(&socket, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
         let engine = Arc::new(Mutex::new(engine));
         let shutdown = Arc::new(AtomicBool::new(false));
         let thread_engine = Arc::clone(&engine);

@@ -6,6 +6,7 @@
 use crate::support::vm::vm_artifact;
 use crate::support::{Server, assert_contract_response, jsonl, window_event};
 use serde_json::{Value, json};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 
 /// A capture_stream_end record (protocol/capture-completeness-v1.md) as the
@@ -763,6 +764,9 @@ fn hold(path: &std::path::Path) -> std::fs::File {
         .write(true)
         .open(path)
         .unwrap();
+    #[cfg(windows)]
+    origin_trace_backend::platform::windows::lock(&file, true, false).unwrap();
+    #[cfg(unix)]
     // SAFETY: the descriptor is open for the call.
     assert_eq!(
         unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },

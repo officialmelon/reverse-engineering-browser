@@ -272,6 +272,13 @@ impl Options {
                 return resources;
             }
         }
+        #[cfg(windows)]
+        if let Some(root) = windows_package_root() {
+            let ui = root.join("research-ui");
+            if ui.join("index.html").is_file() {
+                return ui;
+            }
+        }
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../research-ui")
     }
     pub fn worker(&self, option: &Option<PathBuf>, bundle: &str, development: &str) -> PathBuf {
@@ -285,6 +292,10 @@ impl Options {
             if path.is_file() {
                 return path;
             }
+        }
+        #[cfg(windows)]
+        if let Some(path) = windows_worker(bundle, development) {
+            return path;
         }
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
@@ -308,6 +319,37 @@ impl Options {
             CaptureMode::Idle
         }
     }
+}
+
+/// The unpacked Windows package this program is in: `<root>\bin\<program>`
+/// beside `<root>\research-ui` and `<root>\run-live-session.ps1`.
+#[cfg(windows)]
+pub(crate) fn windows_package_root() -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok()?;
+    let bin = executable.parent()?;
+    let root = bin.parent()?;
+    bin.file_name()?
+        .eq_ignore_ascii_case("bin")
+        .then(|| root.to_path_buf())
+}
+
+/// A helper on Windows: beside this program under its build name, else in the
+/// checkout's CMake or Cargo output.
+#[cfg(windows)]
+fn windows_worker(bundle: &str, development: &str) -> Option<PathBuf> {
+    let name = development.rsplit('/').next()?;
+    let executable = format!("{name}.exe");
+    let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let beside = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    [
+        beside.join(&executable),
+        beside.join(format!("{bundle}.exe")),
+        checkout.join("build/windows/bin").join(&executable),
+        checkout.join(development.replace("/target/debug/", "/target/release/") + ".exe"),
+        checkout.join(format!("{development}.exe")),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
 }
 
 /// What this backend serves, fixed at startup. Parsing rejects the

@@ -164,7 +164,7 @@ pub fn remember(index: &Index, chunk: u64, known: &Known) -> Result<()> {
 /// file they were read from.
 pub fn hash(path: &Path, count: u64) -> std::io::Result<(String, Stamp)> {
     let mut file = File::open(path)?;
-    let stamp = Stamp::of(&file.metadata()?);
+    let stamp = Stamp::of_file(&file)?;
     file.seek(SeekFrom::Start(CHUNK_HEADER_BYTES))?;
     let mut hasher = Sha256::new();
     let mut remaining = count.saturating_mul(8);

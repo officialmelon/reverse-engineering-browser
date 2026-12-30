@@ -135,7 +135,6 @@ enum Outcome {
     NotStarted,
     /// The backend is another instance than the one that was selected.
     Changed,
-    #[cfg(unix)]
     Started(Box<origin_trace_backend::session_launch::Started>),
 }
 
@@ -310,7 +309,6 @@ impl Link {
         match outcome {
             Outcome::Same => {}
             Outcome::Changed => return (response, true),
-            #[cfg(unix)]
             Outcome::Started(started) => {
                 // To the exact instance this call started.
                 self.base = Some(started.endpoint.clone());
@@ -432,15 +430,9 @@ impl StartTask {
             end_started(previous, instance.as_deref(), self.timeout).await;
         }
         let (result, started) = start_session(&self.options).await;
-        #[cfg(unix)]
         let outcome = started.map_or(Outcome::NotStarted, |started| {
             Outcome::Started(Box::new(started))
         });
-        #[cfg(not(unix))]
-        let outcome = {
-            let _ = started;
-            Outcome::NotStarted
-        };
         let mut done = Done {
             response: rpc_result(&self.id, result),
             outcome,
@@ -469,7 +461,6 @@ impl Done {
     /// Nobody is told of the session this call started, so it does not stay
     /// open.
     pub(super) async fn abandon(&mut self, timeout: f64) {
-        #[cfg(unix)]
         if let Outcome::Started(started) = &self.outcome {
             end_started(&started.endpoint, Some(&started.instance_id), timeout).await;
             self.outcome = Outcome::NotStarted;
@@ -513,7 +504,6 @@ impl CallTask {
                 self.base = Some(base);
                 return None;
             }
-            #[cfg(unix)]
             Err(Refused::Ending(why)) => (why, Outcome::Same),
             Err(Refused::Failed(why)) => (why.clone(), Outcome::Unreadable(why)),
         };

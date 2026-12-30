@@ -117,6 +117,8 @@ fn worker_failures_are_counted_not_saved_and_retry_without_input_changes() {
     }
 }
 
+/// Windows cannot deny the worker the network.
+#[cfg(unix)]
 #[test]
 fn worker_drops_inherited_environment_descriptors_and_network() {
     WORKER_FAULT.set(Some("capabilities"));

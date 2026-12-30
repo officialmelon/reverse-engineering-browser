@@ -89,7 +89,7 @@ fn start_worker() -> Option<(Child, Option<crate::worker::ProcessGroup>)> {
     let child = command.spawn().ok()?;
     #[cfg(test)]
     super::tests::WORKER.set(child.id());
-    let group = child.id().map(crate::worker::ProcessGroup);
+    let group = child.id().map(crate::worker::group_of);
     Some((child, group))
 }
 
@@ -208,8 +208,7 @@ fn stopped(status: std::io::Result<std::process::ExitStatus>) -> Stop {
     let Ok(status) = status else {
         return Stop::Abandon("The layout worker could not be observed".to_owned());
     };
-    #[cfg(unix)]
-    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+    if let Some(signal) = crate::platform::exit_signal(&status) {
         return Stop::Graph(format!(
             "The layout worker stopped on signal {signal} while laying out this graph"
         ));

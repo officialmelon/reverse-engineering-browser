@@ -11,7 +11,6 @@ use crate::{
 use rusqlite::{Connection, OpenFlags, backup::Backup};
 use std::{
     fs::DirBuilder,
-    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
 
@@ -54,7 +53,7 @@ impl Index {
     pub fn open(path: &Path) -> Result<Index> {
         if let Some(parent) = path.parent() {
             // Where the folder cannot be made, the index is kept elsewhere.
-            let _ = DirBuilder::new().recursive(true).mode(0o700).create(parent);
+            let _ = crate::platform::private_dir(DirBuilder::new().recursive(true)).create(parent);
         }
         let mut index = Index {
             store: Store::Kept(Box::new(index_db::Indexed::new(path, "", FORMAT, SCHEMA))),
