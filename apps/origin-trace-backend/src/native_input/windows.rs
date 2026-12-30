@@ -353,6 +353,17 @@ fn asks_for_the_page_itself(root: &El) -> bool {
     false
 }
 
+/// The title of a box a page's script opened. Chromium hides the page from
+/// other programs while such a box is open, so there is no page to compare the
+/// title with. The class of its content is the browser's own, and no page can
+/// give it to anything: pages are not searched for boxes.
+fn script_box_title(window: &Ax) -> Option<String> {
+    let (element, part) = window.element_part()?;
+    (part == Part::Box && asks_for_the_page_itself(element))
+        .then(|| element.name())
+        .filter(|title| !title.is_empty())
+}
+
 /// Whether a box is the question Chromium asks before a page is left.
 fn asks_to_leave(title: &str) -> bool {
     ["Leave site?", "Leave app?", "Reload site?", "Leave page?"].contains(&title.trim())

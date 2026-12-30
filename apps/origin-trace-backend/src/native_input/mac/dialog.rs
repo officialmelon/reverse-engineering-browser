@@ -18,7 +18,13 @@ pub(super) fn open_dialogs(app: &Ax, window: &Ax) -> Vec<(Dialog<Ax>, Ax)> {
         let Some(mut dialog) = read_dialog(&candidate, &[]) else {
             continue;
         };
-        if dialog.own == Some(Own::Unknown) {
+        if let Some(title) = script_box_title(&candidate) {
+            // The box proves itself the page's, so its own title is enough.
+            match read_dialog(&candidate, &[title]) {
+                Some(read) => dialog = read,
+                None => continue,
+            }
+        } else if dialog.own == Some(Own::Unknown) {
             let hosts = hosts.get_or_insert_with(|| {
                 let deadline = Some(Instant::now() + Duration::from_secs(2));
                 find_page(window.retain(), deadline)

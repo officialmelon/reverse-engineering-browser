@@ -168,6 +168,11 @@ unsafe fn function<F: Copy>(pointer: *mut c_void) -> F {
     unsafe { std::mem::transmute_copy::<*mut c_void, F>(&pointer) }
 }
 
+/// macOS shows the page beside its script's box, so a box is compared with it.
+fn script_box_title(_window: &Ax) -> Option<String> {
+    None
+}
+
 fn load() -> Option<Api> {
     unsafe {
         let open = |path: &str| {
