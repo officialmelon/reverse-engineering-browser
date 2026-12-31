@@ -297,7 +297,8 @@ try {
     $uiProcess = Start-Child $backend $uiArguments $logs.ui
     Wait-File $endpointFile $uiProcess 'Research UI' $logs.ui 30
     Start-Sleep -Milliseconds 100
-    $endpoint = [IO.File]::ReadAllText($endpointFile).Trim()
+    # The backend keeps this file open, which ReadAllText does not accept.
+    $endpoint = ([string](Get-Content -Raw -LiteralPath $endpointFile)).Trim()
     $uiUrl = "$endpoint/?native=1&canvas_images=$canvas&request_content=$content"
 
     # Windows otherwise stops drawing a covered window, which an agent then

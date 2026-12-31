@@ -8,6 +8,8 @@ on:
     paths:
       - .github/workflows/windows-package.yml
       - tools/check-windows-package.mjs
+      - scripts/windows/run-live-session.ps1
+      - scripts/windows/start.ps1
   workflow_dispatch:
 
 permissions:
@@ -46,6 +48,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           Move-Item D:\parts\origin-trace-windows-x64\reverse-engineering-browser D:\package
+          # The scripts of this commit, which need no build.
+          Copy-Item scripts\windows\run-live-session.ps1, scripts\windows\start.ps1, scripts\windows\Start.cmd D:\package -Force
           & 'C:\Program Files\7-Zip\7z.exe' x -y -bso0 -bsp0 -oD:\package D:\parts\reverse-engineering-browser-windows-x64\reverse-engineering-browser-windows-x64.zip
           if ($LASTEXITCODE) { exit 1 }
           if (-not (Test-Path D:\package\browser\brave.exe)) { throw 'The package has no browser\brave.exe' }
