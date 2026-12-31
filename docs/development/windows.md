@@ -2,18 +2,16 @@
 
 An experimental port. Use it only on pages you own or may test (`SAFETY.md`).
 
-## Put it together
+## Get it
 
-GitHub Actions makes two downloads, because the browser takes many hours and the
-rest takes minutes:
+Download `reverse-engineering-browser-windows-x64-complete` from the newest run
+of the **Windows x64 complete package** workflow and unpack it, and the ZIP in
+it, to a folder of its own. `Start.cmd` is at the top.
 
-1. `origin-trace-windows-x64`, from the **Windows x64** workflow. It holds this
-   file, `Start.cmd` and everything but the browser.
-2. `reverse-engineering-browser-windows-x64`, from the **Windows x64 Brave**
-   workflow. It holds a folder `browser`.
-
-Unpack the first, then put the `browser` folder beside `Start.cmd`, so that
-`browser\brave.exe` is there.
+That workflow joins the newest results of two others, **Windows x64** (the
+programs) and **Windows x64 Brave** (the browser, which takes hours), and then
+uses the package in real capture sessions. Look at its result: the package is
+there even when a check failed.
 
 ## Use it
 
@@ -37,6 +35,9 @@ Sessions are kept in `%LOCALAPPDATA%\Origin Trace\sessions`.
   app is not there; use Claude Code or another MCP client.
 - Offline replay needs Python 3 on `PATH`, and the replay program of the same
   browser build.
+- The dumps of a page's globals beside the replay program are made on GitHub's
+  machine. Its WebGL extensions are not those of your graphics card, so the replay
+  of a page that uses WebGL can leave its recording.
 - The worker that reads captured JavaScript runs with low integrity and no child
   processes, but Windows does not deny it the network or file reads.
 - Shields filter lists are not supported.

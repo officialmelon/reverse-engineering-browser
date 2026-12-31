@@ -15,7 +15,7 @@ Needs, and checks before doing anything:
   spaces, and about 120 GB free.
 
 Steps: Check, Sync (download about 30 GB, apply the integration), Build,
-Package (copy the runnable browser to -Destination), Test (let that copy render
+Package (copy the runnable browser to -Destination), Test (let that copy open
 a page). The default, All, runs them in that order.
 
 .EXAMPLE
@@ -349,27 +349,33 @@ function Copy-Browser {
     Write-Host "To use it with run-live-session.ps1: `$env:REB_BRAVE_BINARY = '$Destination\brave.exe'"
 }
 
-# The copy, not the build folder, must start and render a page.
+# The copy, not the build folder, must start and open a page. It is asked over
+# DevTools, because --dump-dom never ends in this browser.
 function Test-Browser {
     $name = Join-Path ([IO.Path]::GetTempPath()) "reb-smoke-$PID"
-    $page = "$name.html"
     $log = "$name.log"
-    $process = Start-Process "$Destination\brave.exe" -PassThru -RedirectStandardOutput $page -RedirectStandardError "$name.err" -ArgumentList @(
+    $process = Start-Process "$Destination\brave.exe" -PassThru -ArgumentList @(
         '--headless=new', '--no-first-run', "--user-data-dir=$name", '--enable-logging', "--log-file=$log",
-        '--dump-dom', '"data:text/html,<title>reb-smoke</title>"')
-    $ended = $process.WaitForExit(120000)
-    $rendered = [bool](Select-String -Quiet 'reb-smoke' $page)
-    if ($ended -and $rendered) { Write-Host 'The packaged browser rendered a page.'; return }
-
-    Write-Host "Ended: $ended. Rendered: $rendered. What it left:"
-    Get-CimInstance Win32_Process -Filter "Name = 'brave.exe'" | Where-Object { $_.CommandLine -like "*$name*" } |
-        ForEach-Object { Write-Host "$($_.ProcessId) from $($_.ParentProcessId): $($_.CommandLine)" }
-    foreach ($file in $page, "$name.err", $log) {
-        Write-Host "--- $file"
-        if (Test-Path $file) { Get-Content $file -Tail 200 | Write-Host }
+        '--remote-debugging-port=0', '"data:text/html,<title>reb-smoke</title>"')
+    $answer = 'DevTools did not answer.'
+    $opened = $false
+    $until = [DateTime]::UtcNow.AddSeconds(120)
+    while (-not $opened -and -not $process.HasExited -and [DateTime]::UtcNow -lt $until) {
+        Start-Sleep 1
+        try {
+            $port = @(Get-Content "$name\DevToolsActivePort" -ErrorAction Stop)[0]
+            $answer = (Invoke-WebRequest "http://127.0.0.1:$port/json/list" -UseBasicParsing -TimeoutSec 10).Content
+            $opened = $answer -match '"title": "reb-smoke"'
+        }
+        catch { }
     }
+    $ended = $process.HasExited
     if (-not $ended) { taskkill /F /T /PID $process.Id | Out-Null }
-    throw "The packaged browser failed its test (ended: $ended, rendered: $rendered)."
+    if ($opened) { Write-Host 'The packaged browser opened a page.'; return }
+
+    Write-Host $answer
+    if (Test-Path $log) { Get-Content $log -Tail 200 | Write-Host }
+    throw "The packaged browser failed its test (ended by itself: $ended)."
 }
 
 Set-BuildEnvironment
