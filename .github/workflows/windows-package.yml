@@ -1,0 +1,84 @@
+name: Windows x64 complete package
+
+# Joins the newest browser and the newest companion programs of this branch into
+# one download, and uses it: the only full test of a real capture session.
+on:
+  push:
+    branches: [windows-x64-port]
+    paths:
+      - .github/workflows/windows-package.yml
+      - tools/check-windows-package.mjs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  package:
+    name: Join and use
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Keep the line endings of the repository
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - name: Fetch both parts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($name in 'origin-trace-windows-x64', 'reverse-engineering-browser-windows-x64') {
+            $found = gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts?name=$name&per_page=50" | ConvertFrom-Json
+            if ($LASTEXITCODE) { exit 1 }
+            $newest = $found.artifacts | Where-Object {
+              -not $_.expired -and $_.workflow_run.head_branch -eq $env:GITHUB_REF_NAME -and
+              $_.workflow_run.head_repository_id -eq $_.workflow_run.repository_id
+            } | Sort-Object created_at -Descending | Select-Object -First 1
+            if (-not $newest) { throw "There is no $name yet." }
+            "$name from run $($newest.workflow_run.id), commit $($newest.workflow_run.head_sha)"
+            gh run download $newest.workflow_run.id --repo $env:GITHUB_REPOSITORY --name $name --dir "D:\parts\$name"
+            if ($LASTEXITCODE) { exit 1 }
+          }
+      - name: Join them
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Move-Item D:\parts\origin-trace-windows-x64\reverse-engineering-browser D:\package
+          & 'C:\Program Files\7-Zip\7z.exe' x -y -bso0 -bsp0 -oD:\package D:\parts\reverse-engineering-browser-windows-x64\reverse-engineering-browser-windows-x64.zip
+          if ($LASTEXITCODE) { exit 1 }
+          if (-not (Test-Path D:\package\browser\brave.exe)) { throw 'The package has no browser\brave.exe' }
+          New-Item -ItemType Directory D:\out | Out-Null
+          & 'C:\Program Files\7-Zip\7z.exe' a -tzip -mx=5 -bso0 -bsp0 D:\out\reverse-engineering-browser-windows-x64-complete.zip D:\package\*
+          exit $LASTEXITCODE
+      # Before the test, so that a failing test does not keep the package back.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: reverse-engineering-browser-windows-x64-complete
+          path: D:\out\*.zip
+          compression-level: 0
+          if-no-files-found: error
+      - name: Use it as an agent does
+        shell: pwsh
+        env:
+          REB_DESKTOP_TESTS: "1"
+        run: |
+          node tools/check-windows-package.mjs D:\package D:\check
+          exit $LASTEXITCODE
+      - name: Keep the logs of the sessions
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force D:\check | Out-Null
+          foreach ($root in "$env:LOCALAPPDATA\Origin Trace", "$env:USERPROFILE\.config\origin-trace") {
+            if (Test-Path $root) {
+              Get-ChildItem $root -Recurse -File -Include *.log, *.log.out, *.json | Where-Object Length -lt 5MB |
+                ForEach-Object { Copy-Item $_.FullName "D:\check\$($_.Directory.Name)-$($_.Name)" -ErrorAction SilentlyContinue }
+            }
+          }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: package-check
+          path: D:\check

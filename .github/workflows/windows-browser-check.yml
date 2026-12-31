@@ -1,0 +1,104 @@
+name: Windows x64 browser check
+
+# Starts the newest packaged browser in several ways and keeps what it logs, to
+# look into a browser that does not start without building it again.
+on:
+  push:
+    branches: [windows-x64-port]
+    paths:
+      - .github/workflows/windows-browser-check.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  start:
+    name: Start it
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Fetch the browser
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'reverse-engineering-browser-windows-x64'
+          $found = gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts?name=$name&per_page=50" | ConvertFrom-Json
+          if ($LASTEXITCODE) { exit 1 }
+          $newest = $found.artifacts | Where-Object {
+            -not $_.expired -and $_.workflow_run.head_branch -eq $env:GITHUB_REF_NAME -and
+            $_.workflow_run.head_repository_id -eq $_.workflow_run.repository_id
+          } | Sort-Object created_at -Descending | Select-Object -First 1
+          if (-not $newest) { throw "There is no $name yet." }
+          "$name from run $($newest.workflow_run.id), commit $($newest.workflow_run.head_sha)"
+          gh run download $newest.workflow_run.id --repo $env:GITHUB_REPOSITORY --name $name --dir D:\parts
+          if ($LASTEXITCODE) { exit 1 }
+          & 'C:\Program Files\7-Zip\7z.exe' x -y -bso0 -bsp0 -oD:\package "D:\parts\$name.zip"
+          if ($LASTEXITCODE) { exit 1 }
+          Get-ChildItem D:\package\browser | Format-Table Mode, Length, Name | Out-String -Width 200
+      - name: Start it in several ways
+        shell: pwsh
+        run: |
+          $out = 'D:\check'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $page = '"data:text/html,<title>reb-smoke</title>"'
+          $ways = [ordered]@{
+            'headless'            = @('--headless=new', '--dump-dom', $page)
+            'headless-no-sandbox' = @('--headless=new', '--no-sandbox', '--dump-dom', $page)
+            'headless-no-gpu'     = @('--headless=new', '--disable-gpu', '--dump-dom', $page)
+            'headless-quiet'      = @('--headless=new', '--disable-background-networking', '--disable-component-update', '--disable-sync', '--dump-dom', $page)
+            'headless-devtools'   = @('--headless=new', '--remote-debugging-port=9333', $page)
+            'window-devtools'     = @('--remote-debugging-port=9334', $page)
+          }
+          $bad = 0
+          foreach ($way in $ways.Keys) {
+            Write-Host "##[group]$way"
+            $base = "$out\$way"
+            $arguments = @('--no-first-run', '--no-default-browser-check', "--user-data-dir=D:\profiles\$way",
+              '--enable-logging', '--v=1', "--log-file=$base.log") + $ways[$way]
+            $process = Start-Process D:\package\browser\brave.exe -PassThru -ArgumentList $arguments `
+              -RedirectStandardOutput "$base.out" -RedirectStandardError "$base.err"
+            $devtools = $way -like '*devtools'
+            $ended = $process.WaitForExit($(if ($devtools) { 25000 } else { 60000 }))
+            $good = $ended -and (Select-String -Quiet 'reb-smoke' "$base.out")
+            if ($devtools) {
+              $port = if ($way -like 'window*') { 9334 } else { 9333 }
+              try {
+                $list = (Invoke-WebRequest "http://127.0.0.1:$port/json/list" -TimeoutSec 10).Content
+                $good = $list -match 'reb-smoke'
+                $list
+              } catch { "DevTools: $_" }
+            }
+            "ended: $ended; code: $($process.ExitCode); good: $good; output bytes: $((Get-Item "$base.out").Length)"
+            Get-CimInstance Win32_Process -Filter "Name = 'brave.exe'" |
+              ForEach-Object { "$($_.ProcessId) < $($_.ParentProcessId) $([string]$_.CommandLine)".Substring(0, [math]::Min(300, "$($_.ProcessId) < $($_.ParentProcessId) $([string]$_.CommandLine)".Length)) }
+            Get-Process brave -ErrorAction SilentlyContinue | Where-Object MainWindowTitle | ForEach-Object { "window: $($_.MainWindowTitle)" }
+            try {
+              $size = [Windows.Forms.SystemInformation]::VirtualScreen
+              $picture = New-Object Drawing.Bitmap $size.Width, $size.Height
+              [Drawing.Graphics]::FromImage($picture).CopyFromScreen($size.Location, [Drawing.Point]::Empty, $size.Size)
+              $picture.Save("$base.png")
+            } catch { "No picture: $_" }
+            if (-not $ended) { taskkill /F /T /PID $process.Id | Out-Null }
+            Start-Sleep 2
+            foreach ($end in 'err', 'log') {
+              if (Test-Path "$base.$end") {
+                "--- $way.$end"
+                Get-Content "$base.$end" | Where-Object { $_ -notmatch ':VERBOSE' } | Select-Object -Last 40
+              }
+            }
+            Get-ChildItem "D:\profiles\$way\Crashpad\reports" -ErrorAction SilentlyContinue |
+              ForEach-Object { "crash: $($_.Name)"; Copy-Item $_.FullName "$base-$($_.Name)" }
+            Write-Host '##[endgroup]'
+            Write-Host "$(if ($good) { 'ok   ' } else { $bad++; 'FAIL ' }) $way"
+          }
+          exit $bad
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: browser-check
+          path: D:\check
