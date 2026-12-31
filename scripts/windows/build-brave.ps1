@@ -301,15 +301,23 @@ function Build-Browser {
     # shows early instead of near the end of the whole build.
     $component = 'brave/components/reverse_engineering_browser'
     # The offline replay program is not part of the browser, so it is named too.
-    $first = "--target=${component}:browser,${component}:renderer,${component}:renderer_sink,v8,v8:reb-replay"
+    # Brave's ads page imports a generated script it does not depend on, and
+    # fails when the page is bundled before that script exists.
+    $script = 'brave/components/services/bat_ads/public/interfaces:interfaces_js'
+    $first = "--target=${component}:browser,${component}:renderer,${component}:renderer_sink,v8,v8:reb-replay,$script"
     Push-Location $brave
     try {
         foreach ($target in @($first, '')) {
-            $arguments = $common
-            # Every error of the project's own targets in one run, not the first.
-            if ($target) { $arguments = $common + $target + '--ninja=k:0' }
-            if ($Deadline) { python $stage run --deadline $Deadline -- node @arguments }
-            else { node @arguments }
+            # Every error in one run, not only the first.
+            $arguments = $common + '--ninja=k:0'
+            if ($target) { $arguments += $target }
+            # A step that only ran too early succeeds the second time.
+            foreach ($attempt in 1, 2) {
+                if ($Deadline) { python $stage run --deadline $Deadline -- node @arguments }
+                else { node @arguments }
+                if ($LASTEXITCODE -in 0, 124) { break }
+                Write-Host "Build attempt $attempt failed with exit code $LASTEXITCODE."
+            }
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
     }
