@@ -142,7 +142,7 @@ try {
     await check("a signed request is stored with the script that made it", async () => {
       await tryLevel(2, "ada", "Signed in as ada");
       const { value } = await call("get_requests", { wait_ms: 10000, limit: 200 });
-      const row = rows(value, "request_id").find((item) => JSON.stringify(item).includes("/api/unlock"));
+      const row = value.requests?.find((item) => item.path?.endsWith("/api/unlock"));
       assert(row, "the request is missing");
       const scripts = rows((await call("get_artifacts", { kind: "javascript", limit: 100 })).value, "artifact_id");
       const texts = [];

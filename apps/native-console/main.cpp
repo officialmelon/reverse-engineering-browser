@@ -92,9 +92,17 @@ bool Number(std::string_view text, std::uint64_t& value) {
 }
 
 bool PrivateDirectory(const std::string& socket) {
+#if defined(_WIN32)
+  // An absolute path of a drive, with either separator.
+  const auto slash = socket.find_last_of("/\\");
+  if (slash == std::string::npos || slash < 3 || socket[1] != ':' ||
+      (socket[2] != '/' && socket[2] != '\\'))
+    return false;
+#else
   const auto slash = socket.rfind('/');
   if (slash == std::string::npos || socket.empty() || socket.front() != '/')
     return false;
+#endif
   struct stat status {};
   const std::string parent = socket.substr(0, slash);
   return lstat(parent.c_str(), &status) == 0 && S_ISDIR(status.st_mode) &&

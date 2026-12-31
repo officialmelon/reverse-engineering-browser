@@ -8,6 +8,8 @@ on:
     paths:
       - .github/workflows/windows-package.yml
       - tools/check-windows-package.mjs
+      - tools/global-shape/**
+      - apps/native-console/**
       - scripts/windows/run-live-session.ps1
       - scripts/windows/start.ps1
   workflow_dispatch:
@@ -50,9 +52,22 @@ jobs:
           Move-Item D:\parts\origin-trace-windows-x64\reverse-engineering-browser D:\package
           # The scripts of this commit, which need no build.
           Copy-Item scripts\windows\run-live-session.ps1, scripts\windows\start.ps1, scripts\windows\Start.cmd D:\package -Force
+          # The Console helper of this commit, without waiting for the other programs.
+          cmake -S . -B build/windows -A x64 | Out-Null
+          cmake --build build/windows --config Release --target reb-console
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item build\windows\bin\reb-console.exe D:\package\bin -Force
           & 'C:\Program Files\7-Zip\7z.exe' x -y -bso0 -bsp0 -oD:\package D:\parts\reverse-engineering-browser-windows-x64\reverse-engineering-browser-windows-x64.zip
           if ($LASTEXITCODE) { exit 1 }
           if (-not (Test-Path D:\package\browser\brave.exe)) { throw 'The package has no browser\brave.exe' }
+          # What a replay needs to know of a page's and a worker's globals, taken
+          # from this very browser.
+          node tools/global-shape/collect.mjs --page full --constants --browser D:\package\browser\brave.exe --out D:\globals
+          if ($LASTEXITCODE) { Get-Content D:\globals\browser.log -Tail 40 -ErrorAction SilentlyContinue; exit 1 }
+          Copy-Item D:\globals\full.json D:\package\browser\reb-replay\window.json
+          foreach ($name in 'worker', 'shared-worker', 'service-worker', 'audio-worklet') {
+            Copy-Item "D:\globals\$name.json" D:\package\browser\reb-replay
+          }
           New-Item -ItemType Directory D:\out | Out-Null
           & 'C:\Program Files\7-Zip\7z.exe' a -tzip -mx=5 -bso0 -bsp0 D:\out\reverse-engineering-browser-windows-x64-complete.zip D:\package\*
           exit $LASTEXITCODE

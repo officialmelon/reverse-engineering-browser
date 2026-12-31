@@ -123,7 +123,8 @@ const until = async (ready, seconds, what) => {
     if (Date.now() > end) throw new Error(`${seconds} seconds passed before ${what}`);
   }
 };
-const opened = () => lstatSync(join(profile, 'SingletonLock'), { throwIfNoEntry: false }) !== undefined;
+const lock = process.platform === 'win32' ? 'lockfile' : 'SingletonLock';
+const opened = () => lstatSync(join(profile, lock), { throwIfNoEntry: false }) !== undefined;
 try {
   await until(opened, 180, 'it opened its profile');
   await pause(2000);
@@ -143,5 +144,5 @@ try {
   }
   server.close();
   server.closeAllConnections();
-  if (existsSync(scratch)) rmSync(scratch, { recursive: true, force: true, maxRetries: 5 });
+  if (existsSync(scratch)) rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
 }
