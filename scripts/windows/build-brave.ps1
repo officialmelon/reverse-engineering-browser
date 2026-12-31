@@ -15,8 +15,8 @@ Needs, and checks before doing anything:
   spaces, and about 120 GB free.
 
 Steps: Check, Sync (download about 30 GB, apply the integration), Build,
-Package (copy the runnable browser to -Destination). The default, All, runs
-them in that order.
+Package (copy the runnable browser to -Destination), Test (let that copy render
+a page). The default, All, runs them in that order.
 
 .EXAMPLE
 powershell -ExecutionPolicy Bypass -File scripts\windows\build-brave.ps1 -Root D:\b -Step Check
@@ -26,7 +26,7 @@ powershell -ExecutionPolicy Bypass -File scripts\windows\build-brave.ps1 -Root D
 param(
     # The work directory, on any drive. Keep it short: Chromium's paths are long.
     [Parameter(Mandatory = $true)][string]$Root,
-    [ValidateSet('All', 'Check', 'Sync', 'Overlay', 'Build', 'Package')][string]$Step = 'All',
+    [ValidateSet('All', 'Check', 'Sync', 'Overlay', 'Build', 'Package', 'Test')][string]$Step = 'All',
     # Where Package puts the browser. Defaults to <Root>\dist.
     [string]$Destination,
     # Parallel compile jobs. Lower it if the PC runs out of memory.
@@ -345,28 +345,41 @@ function Copy-Browser {
         Copy-Item "$output\$name" "$Destination\reb-replay" -Force
     }
 
-    # The copy, not the build folder, must start and render a page.
-    $profileDirectory = Join-Path ([IO.Path]::GetTempPath()) "reb-smoke-$PID"
-    $page = "$profileDirectory.html"
-    $process = Start-Process "$Destination\brave.exe" -PassThru -RedirectStandardOutput $page -ArgumentList @(
-        '--headless=new', '--no-first-run', "--user-data-dir=$profileDirectory",
-        '--dump-dom', '"data:text/html,<title>reb-smoke</title>"')
-    if (-not $process.WaitForExit(120000)) {
-        taskkill /F /T /PID $process.Id | Out-Null
-        throw 'The packaged browser did not finish rendering a page.'
-    }
-    if (-not (Select-String -Quiet 'reb-smoke' $page)) { throw 'The packaged browser rendered nothing.' }
     Write-Host "Packaged browser at $Destination"
     Write-Host "To use it with run-live-session.ps1: `$env:REB_BRAVE_BINARY = '$Destination\brave.exe'"
 }
 
+# The copy, not the build folder, must start and render a page.
+function Test-Browser {
+    $name = Join-Path ([IO.Path]::GetTempPath()) "reb-smoke-$PID"
+    $page = "$name.html"
+    $log = "$name.log"
+    $process = Start-Process "$Destination\brave.exe" -PassThru -RedirectStandardOutput $page -RedirectStandardError "$name.err" -ArgumentList @(
+        '--headless=new', '--no-first-run', "--user-data-dir=$name", '--enable-logging', "--log-file=$log",
+        '--dump-dom', '"data:text/html,<title>reb-smoke</title>"')
+    $ended = $process.WaitForExit(120000)
+    $rendered = [bool](Select-String -Quiet 'reb-smoke' $page)
+    if ($ended -and $rendered) { Write-Host 'The packaged browser rendered a page.'; return }
+
+    Write-Host "Ended: $ended. Rendered: $rendered. What it left:"
+    Get-CimInstance Win32_Process -Filter "Name = 'brave.exe'" | Where-Object { $_.CommandLine -like "*$name*" } |
+        ForEach-Object { Write-Host "$($_.ProcessId) from $($_.ParentProcessId): $($_.CommandLine)" }
+    foreach ($file in $page, "$name.err", $log) {
+        Write-Host "--- $file"
+        if (Test-Path $file) { Get-Content $file -Tail 200 | Write-Host }
+    }
+    if (-not $ended) { taskkill /F /T /PID $process.Id | Out-Null }
+    throw "The packaged browser failed its test (ended: $ended, rendered: $rendered)."
+}
+
 Set-BuildEnvironment
 switch ($Step) {
-    'All' { Test-Prerequisites; Sync-Sources; Build-Browser; Copy-Browser }
+    'All' { Test-Prerequisites; Sync-Sources; Build-Browser; Copy-Browser; Test-Browser }
     'Check' { Test-Prerequisites }
     'Sync' { Test-Prerequisites; Sync-Sources }
     # For a resumed tree: only the project's own sources are refreshed.
     'Overlay' { Copy-Overlay }
     'Build' { Test-Prerequisites; Build-Browser }
     'Package' { Copy-Browser }
+    'Test' { Test-Browser }
 }

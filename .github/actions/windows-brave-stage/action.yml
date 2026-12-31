@@ -138,6 +138,8 @@ runs:
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
         'finished=true' >> $env:GITHUB_OUTPUT
 
+    # Uploaded before it is tested, so that a failing test can be looked into
+    # without building again.
     - name: Upload the browser
       if: steps.build.outputs.finished == 'true'
       uses: actions/upload-artifact@v7
@@ -145,17 +147,28 @@ runs:
         name: reverse-engineering-browser-windows-x64
         path: ${{ env.ARCHIVES }}\reverse-engineering-browser-windows-x64.zip
         compression-level: 0
+        overwrite: true
         if-no-files-found: error
 
+    - name: Test the packaged browser
+      id: test
+      if: steps.build.outputs.finished == 'true'
+      shell: pwsh
+      run: |
+        try { ./scripts/windows/build-brave.ps1 -Root D:\b -Step Test -Destination C:\reb-dist\browser }
+        catch { 'finished=failed' >> $env:GITHUB_OUTPUT; "::error::$_" }
+        exit 0
+
+    # Also after a finished build: the next change then compiles only itself.
     - name: Save the tree
-      if: steps.build.outputs.finished == 'false' || steps.build.outputs.finished == 'failed' || steps.sync.outputs.finished == 'failed'
+      if: steps.build.outputs.finished != '' || steps.sync.outputs.finished == 'failed'
       shell: pwsh
       run: |
         python scripts/windows/build-brave-stage.py save D:\b "$env:ARCHIVES\tree.7z"
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
     - name: Upload the tree
-      if: steps.build.outputs.finished == 'false' || steps.build.outputs.finished == 'failed' || steps.sync.outputs.finished == 'failed'
+      if: steps.build.outputs.finished != '' || steps.sync.outputs.finished == 'failed'
       uses: actions/upload-artifact@v7
       with:
         name: brave-tree
@@ -167,6 +180,6 @@ runs:
 
     # Only now, so that the tree above is kept for the run that brings the fix.
     - name: Report a failed build
-      if: steps.build.outputs.finished == 'failed' || steps.sync.outputs.finished == 'failed'
+      if: steps.build.outputs.finished == 'failed' || steps.sync.outputs.finished == 'failed' || steps.test.outputs.finished == 'failed'
       shell: pwsh
       run: exit 1
