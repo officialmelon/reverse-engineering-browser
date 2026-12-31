@@ -167,9 +167,15 @@ fn key(metadata: &std::fs::Metadata) -> Key {
             metadata.ino(),
         )
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        (metadata.len(), 0, 0, 0)
+        use std::os::windows::fs::MetadataExt;
+        (
+            metadata.len(),
+            metadata.last_write_time() as i64,
+            0,
+            metadata.creation_time(),
+        )
     }
 }
 

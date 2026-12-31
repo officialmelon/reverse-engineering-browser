@@ -164,6 +164,7 @@ try {
     await check("the summary reports no lost records", async () => {
       const { text } = await call("get_session_summary");
       assert.doesNotMatch(text, /"(queue_drops|sequence_gaps|no_events|wasm_without_artifacts)"\s*,\s*"severity":\s*"error"/);
+      assert.match(text, /"artifact_receiver_connected":\s*true/, "the artifact receiver is reported as disconnected");
     });
     await check("the session ends", end);
   }

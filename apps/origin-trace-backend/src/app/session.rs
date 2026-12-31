@@ -238,9 +238,8 @@ async fn socket_connected(path: Option<&Path>) -> bool {
             .await
             .is_ok_and(|m| m.file_type().is_socket())
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = path;
-        false
+        crate::platform::windows::is_socket(path)
     }
 }
