@@ -77,6 +77,10 @@ fn a_file_changed_after_it_was_proven_is_not_called_checked_again() {
     // on a fast clock, so the size alone is not what the proof rests on: the
     // deep read hashes it again when asked.
     let path = blob(&directory, b"proven then changed");
+    // Windows stamps files by a clock that ticks up to every 16 ms, and two
+    // writes within one tick look the same.
+    #[cfg(windows)]
+    std::thread::sleep(Duration::from_millis(50));
     std::fs::write(&path, b"PROVEN THEN CHANGED").unwrap();
     let verified = read(directory.path(), true, soon());
     assert_eq!(verified.contents(), Contents::Mismatch(1));
